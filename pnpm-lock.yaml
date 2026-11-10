@@ -4,13 +4,16 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@vant/weapp@1.11.7': 0c4f8fc2e831d3ad3c592bcce78fcf229850861f4bc1c9c79216ad22dfd457a0
+
 importers:
 
   .:
     dependencies:
       '@vant/weapp':
         specifier: 1.11.7
-        version: 1.11.7
+        version: 1.11.7(patch_hash=0c4f8fc2e831d3ad3c592bcce78fcf229850861f4bc1c9c79216ad22dfd457a0)
     devDependencies:
       '@resvg/resvg-wasm':
         specifier: 2.6.2
@@ -788,7 +791,7 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
-  '@vant/weapp@1.11.7': {}
+  '@vant/weapp@1.11.7(patch_hash=0c4f8fc2e831d3ad3c592bcce78fcf229850861f4bc1c9c79216ad22dfd457a0)': {}
 
   '@vitest/expect@3.2.7':
     dependencies:

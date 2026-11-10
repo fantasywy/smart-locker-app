@@ -32,6 +32,16 @@ SyntaxError: Unexpected token ?
 
 `es6` 与 `enhance` 同开时，编译产物会经 Babel 转成 ES5（`a ?? b` 变成 `a !== null && a !== void 0 ? a : b` 这类判空三元），上传才通过。`test/build/project-config.test.ts` 有一条配置守卫钉住这两个字段；`project.private.config.json` 是本机覆盖（gitignore），如果它在 `setting` 里把这两个字段改回 `false`，同样会失效。
 
+## `@vant/weapp` 的废弃 API patch
+
+`@vant/weapp@1.11.7` 的 `common/version.js` 直接调用 `wx.getSystemInfoSync()` —— 该 API 自基础库 2.20.1 起废弃，开发者工具每次启动都会打印 `wx.getSystemInfoSync is deprecated...`。当前锁定的 1.11.7 仍直接调用它，所以仓库用 pnpm patch 把这一处改成 `getWindowInfo` / `getDeviceInfo` / `getAppBaseInfo` 合成。新接口自基础库 2.20.1 起提供；本项目的调试基线是 `project.config.json` 的 `libVersion: 2.32.3`，patch 不保留旧接口兜底（低于 2.20.1 的客户端不受支持）：
+
+- patch 文件：`patches/@vant__weapp@1.11.7.patch`（只改 `lib/common/version.js` —— `@vant/weapp` 的 `miniprogram` 字段指向 `lib`，`dist` 不参与构建）
+- 接线：`pnpm-workspace.yaml` 的 `patchedDependencies`
+- 守卫：`test/build/vant-system-info.test.ts`
+
+`pnpm install` 会自动应用 patch；如果 `node_modules/@vant/weapp/lib/common/version.js` 里没有 `wx.getWindowInfo`，说明 install 没走 patch 配置。改完依赖**必须重跑「构建 npm」**：`miniprogram_npm/` 是构建产物，不会自动跟随 `node_modules` 更新。`pnpm verify:npm` 也会检查构建产物里的 `common/version.js` 是否带 patch。
+
 ## nodeLinker
 
 微信开发者工具只按 npm 的扁平目录跟随依赖，所以 pnpm 必须用 hoisted 布局。**pnpm 12 不再读取 `.npmrc` 的 `node-linker`**，配置写在 `pnpm-workspace.yaml` 的 `nodeLinker: hoisted`。

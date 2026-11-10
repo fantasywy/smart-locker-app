@@ -83,10 +83,12 @@ Component({
       // 这里不抛错 —— 几何失败是环境问题，不该让整页白屏。
       try {
         const rect = wx.getMenuButtonBoundingClientRect()
-        const system = wx.getSystemInfoSync()
+        // ⚠️ 用 `wx.getWindowInfo()`，不要用已废弃的 `wx.getSystemInfoSync()`：
+        // 后者自基础库 2.20.1 起每次调用都会打印废弃告警。这里只需要窗口宽度。
+        const windowInfo = wx.getWindowInfo()
         // ⚠️ 扣掉 van-nav-bar 右槽自带的 16px 内边距：右槽 `right:16px` 已经让出这一格，
         // 再按 `windowWidth - rect.left` 全额留白会多留 16px，把「我的订单」推进标题框里。
-        const width = system.windowWidth - rect.left - 16
+        const width = windowInfo.windowWidth - rect.left - 16
         this.setData({ capsuleSafeWidth: width > 0 ? width : 0 })
       } catch {
         this.setData({ capsuleSafeWidth: 0 })

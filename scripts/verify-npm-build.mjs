@@ -135,4 +135,21 @@ if (failures.length > 0) {
   process.exit(1)
 }
 
-console.log(`[ok] ${checked} 个组件/模块引用全部落在 ${relative(repoRoot, npmRoot)}`)
+// @vant/weapp 的废弃 API patch 必须进入构建产物。
+//
+// `miniprogram_npm/` 是「构建 npm」复制出来的独立副本：如果构建发生在 `pnpm install`
+// 应用 patch 之前，产物里仍是原始的 `wx.getSystemInfoSync()`，模拟器会继续打印废弃告警，
+// 而上面的组件/模块引用检查完全看不出来。这里直接把 patch 的判据钉在产物上。
+const vantVersionFile = join(npmRoot, '@vant/weapp/common/version.js')
+const hasVantVersion = existsSync(vantVersionFile)
+const vantPatchApplied =
+  !hasVantVersion || readFileSync(vantVersionFile, 'utf8').includes('wx.getWindowInfo()')
+
+if (!vantPatchApplied) {
+  console.error(`[FAIL] ${relative(repoRoot, vantVersionFile)} 未包含 @vant/weapp 的废弃 API patch`)
+  console.error('       修复：pnpm install（应用 patches/）→ 微信开发者工具「构建 npm」')
+  process.exitCode = 1
+} else {
+  console.log(`[ok] ${checked} 个组件/模块引用全部落在 ${relative(repoRoot, npmRoot)}`)
+  if (hasVantVersion) console.log('[ok] @vant/weapp 的废弃 API patch 已进入构建产物')
+}

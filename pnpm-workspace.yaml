@@ -9,3 +9,6 @@ allowBuilds:
 # pnpm 的符号链接结构（见 #40 研究）。hoisted 让 pnpm 产出类似 npm 的扁平目录。
 # 注意：pnpm 12 已不读 .npmrc 的 node-linker，必须写在这里。
 nodeLinker: hoisted
+
+patchedDependencies:
+  '@vant/weapp@1.11.7': patches/@vant__weapp@1.11.7.patch
