@@ -169,6 +169,11 @@ export function createStartupGate(
       // ⚠️ **不按 `kind` 分叉**（本文件头三条裁决的第 2 条）。`error` 原样带住：
       // 它进不了界面（失败出口的文案是定稿，不含错误码），
       // 只供诊断与测试断言「四类成因确实都落到了这里」。
+      //
+      // ⚠️ 但「只供诊断」不等于「诊断时看得到」：真机 / 体验版上失败出口是死胡同，
+      // 没有这条日志就只能看到「暂时连不上」，分不清是 `wx.login` 失败还是请求被拦。
+      // 日志只进控制台（用户不可见），不改界面。
+      console.warn('[startup] 登录链失败', result.error)
       return setState({ phase: 'failed', error: result.error })
     }
 
