@@ -87,17 +87,18 @@ describe('#59 Vant 接入的前置配置（构建 npm 与主题）', () => {
   })
 })
 
-describe('#22 BASE_URL 指向可联调后端', () => {
-  it('⚠️ BASE_URL 是**具体地址**，不是占位符 —— 占位符等于任何页面都连不上', async () => {
-    // 本票的起点事实：`config.ts` 里写着 `https://api.example.com`，
+describe('BASE_URL 指向已部署后端', () => {
+  it('⚠️ BASE_URL 是**具体地址**且是 https —— 占位符或明文 http 都等于线上全站连不上', async () => {
+    // 起点事实：`config.ts` 里曾写着 `https://api.example.com`，
     // 于是**任何页面都发不出一次成功的请求** —— 而这是全部 9 张页面票的前置。
     //
-    // ⚠️ 判据是「不含占位符特征」，不是「等于某个具体字符串」：
-    // 真机联调时**必须**把它改成局域网 IP（见 config.ts 的注释与 #22 走查清单），
-    // 那时这条断言仍应全绿。钉死值会让正常的联调改动变成一次无意义的红灯。
+    // ⚠️ 判据是「不含占位符特征」+「https」，不是「等于某个具体字符串」：
+    // 换域名是部署决定，不该让正常的域名切换变成一次无意义的红灯；但正式版小程序
+    // 只放行 https（明文 http 与非备案域名一律被拦），所以 `http://localhost` /
+    // 局域网 IP 这类联调地址不提交 —— 这里也不放行。
     const { BASE_URL } = await import('../../miniprogram/request/config')
-    expect(BASE_URL).not.toMatch(/example\.com|placeholder|localhost:0|TODO/i)
-    expect(BASE_URL).toMatch(/^https?:\/\/[^\s/]+$/)
+    expect(BASE_URL).not.toMatch(/example\.com|placeholder|localhost|TODO/i)
+    expect(BASE_URL).toMatch(/^https:\/\/[^\s/]+$/)
   })
 
   it('⚠️ 路径常量仍然拼在 BASE_URL 之后（请求层的唯一拼装点没被绕开）', async () => {
