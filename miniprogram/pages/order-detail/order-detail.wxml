@@ -145,15 +145,19 @@
 />
 
 <!--
-  固定行动条：只有真实 CTA 才出现（待存入 / 已存入 / 已超时 / 待付）。
+  固定行动条：只有真实 CTA 才出现（待存入 / 已存入 / 已超时 / 待付），
+  外加**取件死路**这一类（未定价的超时单）：底栏仍出现，但**不画按钮**，
+  只放一句人工处理 —— 那种单再点一次也只会拿到同一个 `3002`。
   待付单的主按钮是「结清」—— 它**不开门**，成功后就地刷新，这条随之消失。
 -->
 <view wx:if="{{ phase === 'ready' && showActionBar }}" class="detail__bar">
   <button
+    wx:if="{{ showPrimaryAction }}"
     class="detail__bar-primary"
     hover-class="detail__bar-primary_active"
     bindtap="onPrimaryAction"
   >{{ primaryActionLabel }}</button>
+  <view wx:if="{{ showActionHint }}" class="detail__bar-hint">{{ actionHint }}</view>
   <button
     wx:if="{{ showCancel }}"
     class="detail__bar-cancel"

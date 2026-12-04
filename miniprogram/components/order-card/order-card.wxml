@@ -24,6 +24,12 @@
 
     <view wx:if="{{ cellLine }}" class="order-card__cell">{{ cellLine }}</view>
 
+    <!--
+      人工处理提示 —— 取件死路（未定价的超时单）的**行动位替代**：那种单不给按钮，
+      只说这一句。句子来自 `startup/copy.ts`（`PICKUP_SHEET_COPY.manualRequired`）。
+    -->
+    <view wx:if="{{ showHint }}" class="order-card__hint">{{ hint }}</view>
+
     <view wx:if="{{ showPickupCode }}" class="order-card__pickup">
       <view class="order-card__pickup-label">{{ pickupCodeLabel }}</view>
       <view class="order-card__pickup-code">{{ pickupCode }}</view>

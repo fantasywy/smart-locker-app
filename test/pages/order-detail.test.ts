@@ -1115,6 +1115,37 @@ describe('#64 订单详情 · 主行动', () => {
     expect(viewOf(page).pickupOrder).toMatchObject({ status: 4, payAmount: 500, unpaid: 1300 })
   })
 
+  it('⚠️ 未定价的超时单（应收定不下来）：底栏**不给取件行动位**，只说「需人工处理」', async () => {
+    // A1：这类单的 `/pickup` 恒 `3002`（应收未定价），再点一次必然再失败。
+    // 底栏保留（它仍是这一屏的出口），但按钮整个不渲染，只留那一句人工处理。
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+    ])
+
+    const view = viewOf(page)
+    expect(view.showActionBar).toBe(true)
+    expect(view.primaryAction).toBe('')
+    expect(view.primaryActionLabel).toBe('')
+    expect(view.showPrimaryAction).toBe(false)
+    // 句子按引用取自 `PICKUP_SHEET_COPY.manualRequired`（与取件层同一句，不新写）。
+    expect(view.showActionHint).toBe(true)
+    expect(view.actionHint).toBe(PICKUP_SHEET_COPY.manualRequired)
+    // 未定价 ⇒ 一个数都不画（A5），也不退回「参考」。
+    expect(view.showReference).toBe(false)
+    expect(view.showReceivable).toBe(false)
+    expect(JSON.stringify(view)).not.toContain('参考')
+
+    // 模板：主按钮受 `showPrimaryAction` 管，提示句单独一行。
+    expect(detailWxml()).toContain('wx:if="{{ showPrimaryAction }}"')
+    expect(detailWxml()).toContain('{{ actionHint }}')
+  })
+
   it('⚠️ 取件层 success → 详情页 redirectTo 等待页（mode=pickup），不是 navigateTo', async () => {
     const { wx, page } = await enter({ id: String(ORDER_ID) }, [storedBody()])
     ;(page.onPrimaryAction as () => void)()

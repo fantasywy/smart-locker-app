@@ -384,6 +384,30 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     expect(instance.data.actionLabel).toBe(PICKUP_SHEET_COPY.pickupAction)
   })
 
+  it('⚠️ 未定价的超时单（应收定不下来）：**不给取件行动位**，只说「需人工处理」', async () => {
+    // A1：`/pickup` 对这类单恒 `3002`（应收未定价，唯一出口是管理端人工闭合）。
+    // 卡片若继续给「开门取件」，用户能反复走同一条永远不会成功的路 ——
+    // AC #82 要的是「明确告知…不提供重试」。
+    const instance = await render(
+      order({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        // 服务端仍在按 now() 现算 —— 未知 ≠ 零，一个数都不画。
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+      'active',
+    )
+
+    expect(instance.data.showAction).toBe(false)
+    expect(instance.data.actionLabel).toBe('')
+    expect(instance.data.showAmount).toBe(false)
+    // 句子按引用取自 `PICKUP_SHEET_COPY.manualRequired`（不是新写的第二句）。
+    expect(instance.data.showHint).toBe(true)
+    expect(instance.data.hint).toBe(PICKUP_SHEET_COPY.manualRequired)
+  })
+
   it('⚠️ 已完成：格口 · 取件时间、无取件码、实付、无行动', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-23T12:00:00+08:00'))

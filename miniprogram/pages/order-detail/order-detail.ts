@@ -33,6 +33,10 @@
 //   ⚠️ 这一支判的是**欠费读模型**（`utils/order-amounts.ts`），不是状态码 ——
 //   待付是派生视图，`status 3` 与 `4` 都可能是待付单，也都可以不是。
 //
+// **取件死路**（未定价的超时单，`requiresManualHandling`）→ 底栏**不画按钮**：
+// 这类单的 `/pickup` 恒 `3002`（应收未定价，唯一出口是管理端人工闭合），
+// 给它一颗按钮就是给一条永远走不通的路。底栏保留一句「需人工处理，请联系客服」。
+//
 // ## 取消只在本页出现
 //
 // 待存入（`status === 2 && startAt === null`）可取消。弹窗文案与等待页**同一套**
@@ -54,7 +58,7 @@ import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatFullTime, formatOrderTime } from '../../utils/datetime'
 import { formatMoney } from '../../utils/money'
 import { arrearsAmountOf, isArrearsOrder, settledAmountOf } from '../../utils/order-amounts'
-import { amountViewOf, isPricedOrder } from '../../utils/order-pricing'
+import { amountViewOf, isPricedOrder, requiresManualHandling } from '../../utils/order-pricing'
 import { settleOneOrder } from '../../utils/order-settle'
 import { canPickupOrder, isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
 import { WAITING_PATH } from '../../utils/routes'
@@ -154,7 +158,12 @@ interface OrderDetailPageData {
    * （不靠按钮文案判分支：文案会改，去向不能跟着改）。
    */
   primaryAction: 'waiting' | 'pickup' | 'settle' | ''
+  /** 底栏主按钮是否渲染 —— 取件死路单为 `false`（底栏仍留着，只放一句提示）。 */
+  showPrimaryAction: boolean
   primaryActionLabel: string
+  /** 底栏的人工处理提示 —— 取件死路单的唯一内容（行动位的替代）。 */
+  showActionHint: boolean
+  actionHint: string
   showCancel: boolean
   cancelActionLabel: string
   cancelDisabled: boolean
@@ -373,29 +382,40 @@ function actionsOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
   const isHistory = isEndedOrder(order)
   // 待付 = 已交付 ∧ 未收 > 0：结清是**欠费**的出口，不是生命周期的下一格。
   const isArrears = isArrearsOrder(order)
+  // 取件死路（未定价的超时单）：`/pickup` 恒 `3002`，唯一出口是管理端人工闭合。
+  // ⇒ 底栏**不给行动位**，只说那一句人工处理（判词在 `utils/order-pricing.ts`）。
+  const manualPickup = requiresManualHandling(order)
 
   // 三个出口互斥：取件要 `endAt` 为空，结清要 `endAt` 有值，取消要还没存入。
   // 顺序只影响「万一同真」时谁赢 —— 取件排第一，因为物还在柜里时拿回东西最要紧。
-  const primaryAction: OrderDetailPageData['primaryAction'] = canPickup
-    ? 'pickup'
-    : canCancel
-      ? 'waiting'
-      : isArrears
-        ? 'settle'
-        : ''
-  const primaryActionLabel = canPickup
-    ? PICKUP_SHEET_COPY.pickupAction
-    : canCancel
-      ? ORDER_COPY.continueWaiting
-      : isArrears
-        ? SETTLE_COPY.action
-        : ''
+  const primaryAction: OrderDetailPageData['primaryAction'] = manualPickup
+    ? ''
+    : canPickup
+      ? 'pickup'
+      : canCancel
+        ? 'waiting'
+        : isArrears
+          ? 'settle'
+          : ''
+  const primaryActionLabel = manualPickup
+    ? ''
+    : canPickup
+      ? PICKUP_SHEET_COPY.pickupAction
+      : canCancel
+        ? ORDER_COPY.continueWaiting
+        : isArrears
+          ? SETTLE_COPY.action
+          : ''
 
   return {
     canPickup,
-    showActionBar: canPickup || canCancel || isArrears,
+    showActionBar: manualPickup || canPickup || canCancel || isArrears,
     primaryAction,
+    // 底栏而不是「没有底栏」：用户需要一个能读到原因的出口，只是那个出口不是按钮。
+    showPrimaryAction: primaryAction !== '',
     primaryActionLabel,
+    showActionHint: manualPickup,
+    actionHint: manualPickup ? PICKUP_SHEET_COPY.manualRequired : '',
     showCancel: canCancel,
     cancelActionLabel: ORDER_CANCEL_COPY.action,
     showScanEntry: isHistory,
@@ -714,7 +734,10 @@ Component<OrderDetailPageData, Record<string, never>, OrderDetailPageMethods, []
 
     showActionBar: false,
     primaryAction: '',
+    showPrimaryAction: false,
     primaryActionLabel: '',
+    showActionHint: false,
+    actionHint: '',
     showCancel: false,
     cancelActionLabel: ORDER_CANCEL_COPY.action,
     cancelDisabled: false,
@@ -741,15 +764,18 @@ Component<OrderDetailPageData, Record<string, never>, OrderDetailPageMethods, []
 
     onPrimaryAction(): void {
       const page = this as unknown as OrderDetailPageInstance
-      if (page.data.primaryAction === 'pickup') {
+      const kind = page.data.primaryAction
+      if (kind === 'pickup') {
         openPickup(page)
         return
       }
-      if (page.data.primaryAction === 'settle') {
+      if (kind === 'settle') {
         void settle(page)
         return
       }
-      continueWaiting(page)
+      // ⚠️ 只认三个已知出口：空串是**取件死路**（底栏没有按钮，正常点不到），
+      // 兜底去等待页会把它变成一条「跳过去也办不成」的路。
+      if (kind === 'waiting') continueWaiting(page)
     },
 
     onCancel(): void {

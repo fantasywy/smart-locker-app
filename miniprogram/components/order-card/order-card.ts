@@ -18,6 +18,8 @@
 //   • 已存入已支付：同上，金额词改成「实付」；
 //   • 已超时：`cellNo · 存入时间`、取件码、**本次应收**（定格未收 `unpaid`；
 //     `estimatedAmount` 对已超时单还在按 now() 涨，不得拿来当数）、主行动「开门取件」；
+//   • 已超时且**应收未定价**（`unpaid` 为空）：无金额位、**无行动位** —— `/pickup`
+//     对这一类恒 `3002`（唯一出口是管理端人工闭合），改说「需人工处理，请联系客服」；
 //   • 已完成 / 超时结束 / 已结束：`cellNo · 取件时间`、无取件码、实付（超时结束用「已付」）、无行动；
 //   • 已退款：不显示金额（13.9 不下发退款额，把 `payAmount` 写成「实付」等于说钱没退）；
 //   • 已取消：不显示 `cellNo` 与时间（格口已释放，写了会指向一扇不属于他的门）。
@@ -46,7 +48,7 @@ import { ORDER_COPY, PICKUP_SHEET_COPY } from '../../startup/copy'
 import { formatOrderTimeInProgress, formatOrderTime } from '../../utils/datetime'
 import { formatMoney } from '../../utils/money'
 import { settledAmountOf } from '../../utils/order-amounts'
-import { amountViewOf, isPricedOrder } from '../../utils/order-pricing'
+import { amountViewOf, isPricedOrder, requiresManualHandling } from '../../utils/order-pricing'
 import { resolveOrderStatus } from '../../utils/order-status'
 import type { OrderStatusBadge } from '../../utils/order-status'
 import type { OrderCardOrder } from '../../types/orders'
@@ -79,6 +81,15 @@ interface OrderCardData {
   /** 主行动 —— 只有 `active` 变体、且状态有 CTA 时出现。 */
   showAction: boolean
   actionLabel: string
+
+  /**
+   * 人工处理提示 —— 只给「取件死路」那一类单（未定价的超时单）。
+   *
+   * ⚠️ 它不是金额的补充说明，而是**行动位的替代**：那种单不给按钮，只说这一句
+   * （见 `utils/order-pricing.ts` 的 `requiresManualHandling`）。
+   */
+  showHint: boolean
+  hint: string
 }
 
 interface OrderCardInstance {
@@ -284,7 +295,12 @@ function viewOf(
 ): Partial<OrderCardData> {
   const status = resolveOrderStatus(order.status, order.startAt, order.endAt)
   const amount = amountOf(order, status, variant)
-  const action = actionOf(status, variant, hostAction)
+  // 取件死路（未定价的超时单）：**没有任何行动位**，只说一句人工处理。
+  // ⚠️ `home` 变体本来就永不画主行动 —— 它没有那条死路要关，所以也不加这句话。
+  const manualPickup = variant !== 'home' && requiresManualHandling(order)
+  const action = manualPickup
+    ? { showAction: false, actionLabel: '' }
+    : actionOf(status, variant, hostAction)
 
   return {
     siteName: order.siteName,
@@ -296,6 +312,8 @@ function viewOf(
     pickupCode: order.pickupCode ?? '',
     ...amount,
     ...action,
+    showHint: manualPickup,
+    hint: manualPickup ? PICKUP_SHEET_COPY.manualRequired : '',
   }
 }
 
@@ -329,6 +347,8 @@ function refresh(
       amount: '',
       showAction: false,
       actionLabel: '',
+      showHint: false,
+      hint: '',
     })
     return
   }
@@ -380,6 +400,8 @@ Component({
     amount: '',
     showAction: false,
     actionLabel: '',
+    showHint: false,
+    hint: '',
   } as OrderCardData,
 
   observers: {
