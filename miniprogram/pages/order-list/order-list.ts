@@ -310,8 +310,12 @@ function render(page: OrderListPageInstance, runtime: OrderListRuntime): void {
     runtime.active4.page * ACTIVE_PAGE_SIZE < runtime.active4.total
   // 待付组自己的「还有没有下一页」—— 只看它自己的页码与 total。
   const arrearsHasMore = runtime.arrears.page * ARREARS_PAGE_SIZE < runtime.arrears.total
-  // 汇总条只在「组真的画出来」且「拿得到汇总」时出现：0 笔时整组与汇总条都不渲染。
-  const showArrearsSummary = arrearsOrders.length > 0 && runtime.arrearsSummary !== null
+  // 汇总条只在「组真的画出来」且「拿得到一句汇总」时出现：0 笔时整组与汇总条都不渲染。
+  // ⚠️ 判据取**成品句子**而不是 `orderCount`：拿不到汇总、或服务端回 0 笔时都不能
+  // 画出一条空条（一条没有数字的汇总条比没有更糟）。
+  const arrearsSummaryText =
+    runtime.arrearsSummary === null ? '' : arrearsSummaryOf(runtime.arrearsSummary)
+  const showArrearsSummary = arrearsOrders.length > 0 && arrearsSummaryText !== ''
 
   page.setData({
     phase: 'ready',
@@ -322,15 +326,11 @@ function render(page: OrderListPageInstance, runtime: OrderListRuntime): void {
     showArrearsGroup: arrearsOrders.length > 0,
     showHistoryGroup: historyOrders.length > 0,
     showArrearsSummary,
-    arrearsSummaryText:
-      showArrearsSummary && runtime.arrearsSummary !== null
-        ? arrearsSummaryOf(runtime.arrearsSummary)
-        : '',
+    arrearsSummaryText: showArrearsSummary ? arrearsSummaryText : '',
     isEmpty,
     showEmptyAction: isEmpty,
     showMoreActive: activeHasMore && !runtime.loadMoreFailed,
-    showMoreArrears:
-      arrearsOrders.length > 0 && arrearsHasMore && !runtime.loadMoreFailed,
+    showMoreArrears: arrearsOrders.length > 0 && arrearsHasMore && !runtime.loadMoreFailed,
     showLoadMoreFailed: runtime.loadMoreFailed,
   })
 }
