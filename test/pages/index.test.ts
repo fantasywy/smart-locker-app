@@ -28,7 +28,7 @@ import {
 } from '../../miniprogram/startup/copy'
 import { LOCKER_PATH, ORDER_DETAIL_PATH } from '../../miniprogram/utils/routes'
 import type { OrderSummary } from '../../miniprogram/types/orders'
-import type { InstalledWxStub } from '../helpers/wx'
+import type { InstalledWxStub, WxRequestOptions } from '../helpers/wx'
 
 const mocks = vi.hoisted(() => ({
   showToast: vi.fn(),
@@ -633,6 +633,47 @@ describe('#83 首页 · 待付提示条', () => {
     expect(page.data.ordersPhase).toBe('ready')
     expect(idsOf(page)).toEqual([1])
     expect(page.data.showArrearsHint).toBe(false)
+  })
+
+  it('⚠️ 提示条是独立请求：汇总晚到（甚至不回）也不拖住「进行中」（A4）', async () => {
+    // spec 只要求「有欠费才出现」的一条提示条 —— 它不该坐在订单区的关键路径上。
+    const wxStub = installWxStub()
+    seedStorage('auth.refreshToken', 'REFRESH-1')
+    const queued: WxRequestOptions[] = []
+    wxStub.request.mockImplementation((options) => {
+      queued.push(options)
+    })
+    wxStub.navigateTo.mockImplementation(() => {})
+    wxStub.switchTab.mockImplementation(() => {})
+    wxStub.scanCode.mockImplementation(() => {})
+    wxStub.stopPullDownRefresh.mockImplementation(() => {})
+
+    const def = await loadPage()
+    const page = instantiate(def)
+    page.attached?.()
+    ;(page.onShow as () => void)()
+    await settle()
+
+    // 两条进行中流的顺序不变；汇总仍是第三条（只是不再与它们同一批等结果）。
+    expect(urlsOf(sentRequests(wxStub.request))).toEqual([ACTIVE_2, ACTIVE_4, ARREARS_URL])
+
+    // 只回两条进行中流 —— 汇总那条**故意不回**。
+    queued[0]?.success?.(jsonResponse(listBody([order({ id: 1, status: 2, startAt: null })])))
+    queued[1]?.success?.(jsonResponse(listBody([])))
+    await settle()
+
+    // 「进行中」已经画出来了：它不等汇总。
+    expect(page.data.ordersPhase).toBe('ready')
+    expect(idsOf(page)).toEqual([1])
+    expect(page.data.showArrearsHint).toBe(false)
+
+    // 汇总晚到 ⇒ 提示条晚出现（不是永远不出现）。
+    queued[2]?.success?.(jsonResponse(arrearsBody(2, 3600)))
+    await settle()
+
+    expect(page.data.showArrearsHint).toBe(true)
+    expect(page.data.arrearsHint).toBe('待付 2 笔 · ¥36.00')
+    expect(page.data.ordersPhase).toBe('ready')
   })
 
   it('⚠️ 提示条的文案来自 copy.ts 的同一个家（没有第二份字面量）', () => {

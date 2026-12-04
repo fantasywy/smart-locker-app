@@ -206,6 +206,16 @@ function renderArrearsHint(
 }
 
 /**
+ * 待付提示条的**独立读取**（A4）。
+ *
+ * ⚠️ 它不在订单区的 `Promise.all` 里：那是「进行中」的关键路径，而这一条只是
+ * 「有债时的一条提示」。晚到就晚出现 —— 也正因为晚到，**不要**在它回来时重画订单区。
+ */
+async function refreshArrearsHint(page: IndexPageInstance): Promise<void> {
+  renderArrearsHint(page, await getArrears())
+}
+
+/**
  * 订单区失败归因 —— 三类失败互不混淆：
  *   • 首屏 / 重试 → 页内「订单加载失败 / 重试」；
  *   • 下拉刷新   → toast「刷新失败，请稍后重试」，保留旧卡；
@@ -231,13 +241,13 @@ function handleOrdersFailure(page: IndexPageInstance, source: OrdersSource): voi
 }
 
 /**
- * 取两条进行中流并合并，顺带取待付汇总（#83）。
+ * 取两条进行中流并合并（#67）；待付提示条走**它自己的一次读取**（#83 / A4）。
  *
  * ⚠️ **事务式替换**：两条流都成功之前不动界面 —— 刷新失败时用户看到的仍是上一份
  * 成功数据。`Promise.all` 并行的原因：两条流互不依赖，串行只会让首屏多等一个往返。
  *
- * ⚠️ 待付汇总与它们并行但**不参与成功判定**：一条新增的汇总失败不该让首页的
- * 订单区报错（它只是「有债时的一条提示」，不是订单区的内容）。
+ * ⚠️ 待付汇总**既不参与成功判定、也不参与这次等待**：一条新增的汇总失败或变慢
+ * 都不该影响订单区（它是「有债时的一条提示」，不是订单区的内容，更不是它的前置条件）。
  */
 async function loadOrders(page: IndexPageInstance, source: OrdersSource): Promise<void> {
   const runtime = runtimeOf(page)
@@ -246,11 +256,16 @@ async function loadOrders(page: IndexPageInstance, source: OrdersSource): Promis
   runtime.started = true
   if (source === 'initial' || source === 'retry') showOrdersSkeleton(page)
 
-  const [status2, status4, arrears] = await Promise.all([
+  // ⚠️ **待付提示条不在这批里**（A4）：它只是「有债时的一条提示」，
+  // 没有理由坐在订单区的关键路径上 —— 汇总慢不该拖住「进行中」。
+  // 先发出两条订单流（保持既有请求顺序），再让提示条自己走一条。
+  const orders = Promise.all([
     getOrders({ status: 2, pageSize: ACTIVE_PAGE_SIZE }),
     getOrders({ status: 4, pageSize: ACTIVE_PAGE_SIZE }),
-    getArrears(),
   ])
+  void refreshArrearsHint(page)
+
+  const [status2, status4] = await orders
   runtime.inFlight = false
 
   if (!status2.ok || !status4.ok) {
@@ -259,7 +274,6 @@ async function loadOrders(page: IndexPageInstance, source: OrdersSource): Promis
   }
 
   renderOrders(page, mergeActiveOrders(status2.data.records, status4.data.records))
-  renderArrearsHint(page, arrears)
 }
 
 Component({
