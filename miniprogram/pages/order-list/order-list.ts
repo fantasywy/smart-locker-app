@@ -463,13 +463,16 @@ async function refreshAll(page: OrderListPageInstance, source: LoadSource): Prom
   const active4 = activeStreamOf(status4.data, 4)
   const shownIds = new Set<number>([...active2.items, ...active4.items].map((order) => order.id))
   const history = await fetchHistoryBatch(shownIds, 1, HISTORY_FILL)
-  // 汇总与待付查询并行（互不依赖）—— 顺序固定：先汇总，再待付查询的第 1 页。
-  const [summary, arrears] = await Promise.all([getArrears(), fetchArrearsBatch(1, ARREARS_FILL)])
-  runtime.inFlight = false
+  // 历史流失败就停在这里：待付流是**额外**的两条请求，整页已经要失败了，不必再发。
   if (!history.ok) {
+    runtime.inFlight = false
     handleLoadFailure(page, source)
     return
   }
+
+  // 汇总与待付查询并行（互不依赖）—— 顺序固定：先汇总，再待付查询的第 1 页。
+  const [summary, arrears] = await Promise.all([getArrears(), fetchArrearsBatch(1, ARREARS_FILL)])
+  runtime.inFlight = false
 
   runtime.active2 = active2
   runtime.active4 = active4
