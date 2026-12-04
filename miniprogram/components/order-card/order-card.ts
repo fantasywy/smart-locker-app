@@ -47,7 +47,7 @@
 import { ORDER_COPY, PICKUP_SHEET_COPY } from '../../startup/copy'
 import { formatOrderTimeInProgress, formatOrderTime } from '../../utils/datetime'
 import { formatMoney } from '../../utils/money'
-import { settledAmountOf } from '../../utils/order-amounts'
+import { deliveredUnpaidAmountOf, settledAmountOf } from '../../utils/order-amounts'
 import { amountViewOf, isPricedOrder, requiresManualHandling } from '../../utils/order-pricing'
 import { resolveOrderStatus } from '../../utils/order-status'
 import type { OrderStatusBadge } from '../../utils/order-status'
@@ -174,25 +174,33 @@ function amountOf(
   const none = { showAmount: false, amountLabel: '', amount: '' }
   if (variant === 'home') return none
 
-  // 待付组：金额只有一个说法 —— 待付 ¥X，取自 `unpaid`。
+  // **待付的数只有一处取数**（`utils/order-amounts.ts` 的 `deliveredUnpaidAmountOf`）。
+  //
+  // ⚠️ 卡片拿不到 `paid`（守卫只放行 `types/` + 那个 helper），也**不许**为了它
+  // 放宽守卫 ⇒ 「这一行在不在待付组」由**宿主**判（`isArrearsOrder`），
+  // 卡片只问取数的那一半。两处分支（待付组 / 交错的瞬间）因此共用同一个数，
+  // 不再各自内联一遍「已交付 ∧ 未收 > 0」。
+  const arrears = deliveredUnpaidAmountOf(order)
+
+  // 待付组：金额只有一个说法 —— 待付 ¥X。
   // ⚠️ 它跨 `status 3` 与 `status 4` 两种终态，所以必须排在逐状态矩阵**之前**：
   // 走下面的分支，超时结束单会说「已付」、已完成单会说「实付」，两句都是假话。
   if (variant === 'arrears') {
-    if (order.unpaid === null || order.unpaid <= 0) return none
+    if (arrears === null) return none
     return {
       showAmount: true,
       amountLabel: ORDER_COPY.unpaidLabel,
-      amount: formatMoney(order.unpaid),
+      amount: formatMoney(arrears),
     }
   }
 
   // 已交付 ∧ 未收 > 0 —— 不论宿主把它放在哪一组，金额位都只能说「待付」。
   // （待付组有自己的查询，交错的瞬间也可能出现在历史组；画成空白或「实付」都是假话。）
-  if (order.endAt !== null && order.unpaid !== null && order.unpaid > 0) {
+  if (arrears !== null) {
     return {
       showAmount: true,
       amountLabel: ORDER_COPY.unpaidLabel,
-      amount: formatMoney(order.unpaid),
+      amount: formatMoney(arrears),
     }
   }
 

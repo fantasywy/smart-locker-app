@@ -545,6 +545,28 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     expect(instance.data.showAction).toBe(false)
   })
 
+  it('⚠️ 待付金额只有一处取数：未交付（`endAt` 空）的行连待付都不画（B4）', async () => {
+    // 卡片拿不到 `paid`（守卫只放行 `types/` + `utils/order-amounts.ts`），也不许
+    // 为了它放宽守卫 ⇒ 它只问 `deliveredUnpaidAmountOf()` 取那个数，
+    // 「已交付 ∧ 未收 > 0」这一半也因此只有一处实现。
+    // 未交付的行即使带 `unpaid`，也不该被画成待付（物还在柜里，账还没落定）。
+    const instance = await render(
+      order({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        payAmount: null,
+        unpaid: 2400,
+        paid: false,
+      }),
+      'arrears',
+    )
+
+    // 超时未取件的单在金额位上走的是「本次应收」那一支（已定价）——
+    // 无论走哪一支，都不会落到「待付」这个说法上。
+    expect(instance.data.amountLabel).not.toBe(ORDER_COPY.unpaidLabel)
+  })
+
   it('⚠️ 待付卡的「结清」由宿主给词：传了 primaryAction 才有那颗按钮，词逐字用宿主的', async () => {
     const owed = order({
       status: 3,
