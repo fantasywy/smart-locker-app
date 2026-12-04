@@ -2,8 +2,8 @@
 // `13.11` 支付 / `13.23` 取件 / `13.24` 结清 / `13.25` 待付汇总）
 // —— 手写 DTO + 请求函数，**只做搬运**。
 //
-// 契约：API设计文档.md §13.7 (:1105-1124) / §13.9 (:1178-1197) /
-//       §13.10 (:1200-1204) / §13.11 (:1206-1235) / §13.23 (:1922-1963) /
+// 契约：API设计文档.md §13.7 (:1511-1531) / §13.9 (:1567-1601) /
+//       §13.10 (:1602-1607) / §13.11 (:1608-1646) / §13.23 (:1922-1964) /
 //       §13.24 结清 `POST /orders/{id}/settle` (:1965-1996) /
 //       §13.25 待付汇总 `GET /api/app/v1/arrears` (:1997-2024，ADR-0004 §1)
 //
@@ -34,7 +34,7 @@ import type { PageOf } from '../utils/pagination'
 import { API_PREFIX } from '../request/config'
 import { request } from '../request/index'
 
-/** `13.7` 的路径 —— `POST /api/app/v1/orders`（契约 §13.7 :1105）。 */
+/** `13.7` 的路径 —— `POST /api/app/v1/orders`（契约 §13.7 :1511）。 */
 export const CREATE_ORDER_PATH = `${API_PREFIX}/orders`
 
 /**
@@ -75,7 +75,7 @@ export function createOrder(
 }
 
 /**
- * `13.9` 的路径 —— `GET /api/app/v1/orders/:id`（契约 §13.9 :1178）。
+ * `13.9` 的路径 —— `GET /api/app/v1/orders/:id`（契约 §13.9 :1567）。
  *
  * ⚠️ 订单路径只有一个基座（`CREATE_ORDER_PATH`）：`/orders` 下的三个端点
  * （建单 / 详情 / 取消 / 支付）在这里拼一次，页面不碰 URL。
