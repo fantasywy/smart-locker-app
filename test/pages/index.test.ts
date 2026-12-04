@@ -421,6 +421,28 @@ describe('#67 首页 · 进行中订单区', () => {
     expect(idsOf(page)).toEqual([7])
   })
 
+  it('⚠️ 待付单不进首页「进行中」—— 与订单列表同一口径（A3）', async () => {
+    // 取件后、关门落定前 `status` 可能仍是 2（#82）：物已在用户手上，它属于待付组。
+    // 列表早已按 `isArrearsOrder` 剔除，首页若只按 `isActiveOrder` 收下它，
+    // 同一张单在列表是「待付」、在首页却是「已存入」。
+    const pickedStillOpen = order({
+      id: 43,
+      status: 2,
+      startAt: '2026-10-23T08:00:00+08:00',
+      endAt: '2026-10-23T09:30:00+08:00',
+      unpaid: 1200,
+      paid: false,
+    })
+    const { page } = await enter([
+      listBody([pickedStillOpen, order({ id: 10, status: 2, startAt: null })]),
+      listBody([]),
+    ])
+
+    expect(idsOf(page)).toEqual([10])
+    expect(page.data.orderCount).toBe(1)
+    expect(JSON.stringify(page.data)).not.toContain('已存入')
+  })
+
   it('⚠️ 首屏加载失败只在订单区给「订单加载失败 / 重试」，扫码不受影响', async () => {
     const { wx, page } = await enter([networkFailure(), listBody([])])
 
