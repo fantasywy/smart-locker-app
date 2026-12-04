@@ -69,7 +69,8 @@ import { settleOneOrder } from '../../utils/order-settle'
 import { isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
 import { ORDER_DETAIL_PATH, WAITING_PATH } from '../../utils/routes'
 import { scanToLocker } from '../../utils/scan-locker'
-import type { PageOf } from '../../utils/pagination'
+import { pageUntil } from '../../utils/pagination'
+import type { PageOf, PageUntilOptions } from '../../utils/pagination'
 import type {
   ArrearsResponse,
   OrderCardOrder,
@@ -366,47 +367,51 @@ function handleLoadFailure(page: OrderListPageInstance, source: LoadSource): voi
 }
 
 /**
+ * 两条「筛出来再翻」的流共用的一次推进 —— 骨架在 `utils/pagination.ts` 的 `pageUntil()`。
+ *
+ * ⚠️ 这里只绑本条流自己的三件事：页大小、`accept` 谓词、去重集。
+ * 终止条件（`(page - 1) * pageSize >= total`）与 `page - 1` 回传都在那一个实现里 ——
+ * 两条流各写一遍时它们是两份一模一样的循环，任何一处改错都表现为「到底了还在重复末页」。
+ */
+async function scanOrders(
+  options: Omit<PageUntilOptions<OrderSummary>, 'fetchPage'>,
+): Promise<{ ok: true; items: OrderSummary[]; total: number; page: number } | { ok: false }> {
+  const scanned = await pageUntil<OrderSummary>({
+    ...options,
+    fetchPage: async (page) => {
+      const result = await getOrders({ pageSize: options.pageSize, page })
+      return result.ok ? result.data : null
+    },
+  })
+  return scanned === null ? { ok: false } : { ok: true, ...scanned }
+}
+
+/**
  * 历史流的一批 —— 从 `startPage` 起连续翻页，直到凑够 `minimum` 条新记录
  * 或服务端已无更多。
  *
- * ⚠️ **跳过的是「已出现过」的 id**（进行中 + 本批之前已收的历史），
- * 并按 `page * pageSize >= total` 终止 —— 服务端分页越界会钳制到末页，
- * 「按空数组判断」会无限重复末页（`utils/pagination.ts` 的既有裁决）。
+ * ⚠️ **跳过的是「已出现过」的 id**（进行中 + 本批之前已收的历史）；被筛掉的行
+ * （不属于终局 / 是待付单）**不**记入 `shownIds` —— 那张单每次刷新都会重新出现，
+ * 记进去没有意义。
  */
 async function fetchHistoryBatch(
   shownIds: Set<number>,
   startPage: number,
   minimum: number,
 ): Promise<{ ok: true; items: OrderSummary[]; total: number; page: number } | { ok: false }> {
-  const items: OrderSummary[] = []
-  let total = 0
-  let page = startPage
-
-  for (;;) {
-    const result = await getOrders({ pageSize: HISTORY_PAGE_SIZE, page })
-    if (!result.ok) return { ok: false }
-
-    total = result.data.total
-    for (const order of result.data.records) {
-      if (!isEndedOrder(order)) continue
-      // ⚠️ 待付单**不进已结束**：它还欠钱，属于「待付」组（GLOSSARY「已结束订单」）。
-      // 跳过时**不**记入 `shownIds` —— 那张单每次刷新都会重新出现，记进去没有意义。
-      if (isArrearsOrder(order)) continue
-      if (shownIds.has(order.id)) continue
-      shownIds.add(order.id)
-      items.push(order)
-    }
-    page += 1
-
-    if (items.length >= minimum) break
-    if ((page - 1) * HISTORY_PAGE_SIZE >= total) break
-  }
-
-  return { ok: true, items, total, page: page - 1 }
+  return scanOrders({
+    pageSize: HISTORY_PAGE_SIZE,
+    startPage,
+    minRows: minimum,
+    seen: shownIds,
+    // 只留终局单，且**丢掉待付单**：它还欠钱，属于「待付」组（GLOSSARY「已结束订单」）。
+    accept: (order) => isEndedOrder(order) && !isArrearsOrder(order),
+    keyOf: (order) => order.id,
+  })
 }
 
 /**
- * 待付流的一批 —— **自己的**分页循环（#83 裁定 ①）。
+ * 待付流的一批 —— **自己的**分页循环（#83 裁定 ①），走同一个推进器。
  *
  * 从 `startPage` 起逐页拉 `pageSize=10&page=N`（**不带 `status`**，即历史流那种形态），
  * 在客户端筛「已交付 ∧ 未收 > 0」的行；**一页凑不满就继续拉下一页**，
@@ -414,37 +419,20 @@ async function fetchHistoryBatch(
  *
  * ⚠️ 这就是「能翻到第 3 页之后的欠费单」的落地方式：靠过滤已加载的两组数据做不到
  * （它们各自只装了一页）；换页可以。
- * ⚠️ 终止条件仍是 `page * pageSize >= total`，**不是**「这一页筛完是空的」：
- * 服务端分页越界会钳制到末页（`utils/pagination.ts` 的既有裁决），按空判会无限重复末页。
- * ⚠️ 同一批内按 `id` 去重：末页钳制会让同一行重复出现。
+ * ⚠️ 去重集是**本批私有**的（`seen` 缺省）：待付组每次刷新都重取第 1 页，
+ * 跨批去重只会让翻到后面的欠费单被上一次的页码挡住。
  */
 async function fetchArrearsBatch(
   startPage: number,
   minimum: number,
 ): Promise<{ ok: true; items: OrderSummary[]; total: number; page: number } | { ok: false }> {
-  const items: OrderSummary[] = []
-  const seen = new Set<number>()
-  let total = 0
-  let page = startPage
-
-  for (;;) {
-    const result = await getOrders({ pageSize: ARREARS_PAGE_SIZE, page })
-    if (!result.ok) return { ok: false }
-
-    total = result.data.total
-    for (const order of result.data.records) {
-      if (!isArrearsOrder(order)) continue
-      if (seen.has(order.id)) continue
-      seen.add(order.id)
-      items.push(order)
-    }
-    page += 1
-
-    if (items.length >= minimum) break
-    if ((page - 1) * ARREARS_PAGE_SIZE >= total) break
-  }
-
-  return { ok: true, items, total, page: page - 1 }
+  return scanOrders({
+    pageSize: ARREARS_PAGE_SIZE,
+    startPage,
+    minRows: minimum,
+    accept: isArrearsOrder,
+    keyOf: (order) => order.id,
+  })
 }
 
 /**
