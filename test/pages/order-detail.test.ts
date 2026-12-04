@@ -852,6 +852,31 @@ describe('#86 订单详情 · 金额四口径（参考金额 / 本次应收 / �
     expect(JSON.stringify(viewOf(page))).not.toContain('参考')
   })
 
+  it('⚠️ 应收未定价的超时单：金额位整块不画（AC1 的未定价分支不覆盖它，A5）', async () => {
+    // #86 AC1 字面是「未定价的单显示『参考金额』」，但它指的是**还在随用时增长、
+    // 终会定格**的那些单。应收未定价的超时单不在其中：它的应收永远定不下来
+    // （出口是管理端人工闭合），把还在涨的 `estimatedAmount` 标成「参考金额」
+    // 等于给它一个永远不会成立的账单 —— 那是第二种假话。
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        // 服务端仍在按 now() 现算 —— 未知 ≠ 零。
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+    ])
+    const view = viewOf(page)
+
+    expect(view.showReference).toBe(false)
+    expect(view.showReceivable).toBe(false)
+    expect(view.showUnpaid).toBe(false)
+    expect(view.showPaid).toBe(false)
+    expect(JSON.stringify(view)).not.toContain('参考')
+    expect(JSON.stringify(view)).not.toContain('¥99.00')
+  })
+
   it('⚠️ 实收为 0 时不画「实付 ¥0.00」—— 明细照常，总额那一行不渲染', async () => {
     const { page } = await enter({ id: String(ORDER_ID) }, [
       paidBody({ payAmount: 0 }),

@@ -792,6 +792,8 @@ describe('#86 order-card · 金额四口径（参考金额 / 本次应收 / 待�
   })
 
   it('⚠️ 未定价的超时单（unpaid 为 null）：未知 ≠ 零，一个数都不画，也不退回「参考」', async () => {
+    // #86 AC1 的未定价分支**不覆盖**这一种单（A5 裁决）：它的应收永远定不下来，
+    // 把还在涨的 `estimatedAmount` 标成「参考金额」等于给它一个永远不会成立的账单。
     const instance = await render(
       order({
         status: 4,

@@ -329,6 +329,9 @@ function feeViewOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
   }
 
   // 已定价但还没支付（未闭合超时单）：应收已定格，词是「本次应收」。
+  // ⚠️ `view.amount === null`（应收未定价）时整块不画，**不退回「参考金额」**：
+  // 这类单的应收永远定不下来（出口是管理端人工闭合），而 AC1 的未定价分支
+  // 不覆盖它（见 `utils/order-pricing.ts` 文件头的「AC1 不覆盖」一节）。
   if (isPricedOrder(order)) {
     const view = amountViewOf(order)
     return {
@@ -339,8 +342,9 @@ function feeViewOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
     }
   }
 
-  // 未定价：参考金额 + 一句说明。说明句只在**还没取件**时成立 —— 取件之后
-  // 金额已经定格，再谈「以取件时计算」就是又一句过期的话。
+  // 未定价的**正常**单：参考金额 + 一句说明。说明句只在**还没取件**时成立 ——
+  // 取件之后金额已经定格，再谈「以取件时计算」就是又一句过期的话。
+  // ⚠️ 应收未定价的超时单走不到这里（它在上面的 `isPricedOrder` 支就结束了）。
   return {
     ...cleared,
     showReference: order.estimatedAmount !== null,

@@ -230,6 +230,9 @@ function amountOf(
     }
     // `unpaid` 为 0（旧客端已通过 13.11 付清）时确认层不再画「这次要付多少」，
     // 但卡片仍可如实说「已付」而不是退回「参考」。
+    // ⚠️ `view.amount === null` 时**一个数都不画**，尤其**不退回「参考金额」**：
+    // 应收未定价的超时单永远定不出应收（出口是管理端人工闭合），
+    // 塞一个还在涨的数就是第二种假话（#86 AC1 的例外，见 `utils/order-pricing.ts`）。
     const settled = settledAmountOf(order)
     if (settled !== null) {
       return {
