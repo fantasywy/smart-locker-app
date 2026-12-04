@@ -24,7 +24,6 @@ import {
   ORDER_STATUS_LABELS,
   PAGE_TITLES,
 } from '../../miniprogram/startup/copy'
-import { formatMoney } from '../../miniprogram/utils/money'
 import { LOCKER_PATH, ORDER_DETAIL_PATH, WAITING_PATH } from '../../miniprogram/utils/routes'
 import type { OrderSummary } from '../../miniprogram/types/orders'
 import type { InstalledWxStub } from '../helpers/wx'
@@ -515,9 +514,7 @@ describe('#83 订单列表 · 待付组（三分组）', () => {
     ])
 
     expect(withArrears.page.data.showArrearsSummary).toBe(true)
-    expect(withArrears.page.data.arrearsSummaryText).toBe(
-      `${ARREARS_COPY.term} 2 笔 · ${formatMoney(3600)}`,
-    )
+    // 逐字：N 与总额都来自 `13.25`（2 笔 / 3600 分），不是按已加载的那一行自己数。
     expect(withArrears.page.data.arrearsSummaryText).toBe('待付 2 笔 · ¥36.00')
 
     const noArrearsPage = await enter([listBody([], 0), listBody([], 0), listBody([], 0)])
