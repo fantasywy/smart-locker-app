@@ -25,6 +25,7 @@ import {
   ORDER_STATUS_LABELS,
   PAGE_TITLES,
   SETTLE_COPY,
+  SETTLE_MESSAGE_PROBE,
 } from '../../miniprogram/startup/copy'
 import { LOCKER_PATH, ORDER_DETAIL_PATH, WAITING_PATH } from '../../miniprogram/utils/routes'
 import type { OrderSummary } from '../../miniprogram/types/orders'
@@ -796,7 +797,9 @@ describe('#84 订单列表 · 待付行结清', () => {
     // 用户想做的事已经达成 —— 只说一句成功，没有第二种提示。
     expect(mocks.showToast).toHaveBeenCalledTimes(1)
     expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.success)
-    // 「已结清」三个字就是识别这条 3002 的判据（协议锚点，改文案要同步改后端口径）。
+    // ⚠️ 识别这条 3002 的锚点是**探针**（服务端那句话），不是 toast 文案：
+    // 两者拆成两个常量之后，改一句「已结清」不会再把重复结清归类成失败。
+    expect(SETTLE_MESSAGE_PROBE).toBe('已结清，无待付金额')
     expect(SETTLE_COPY.success).toBe('已结清')
     // 不重试：恰好一条 POST。
     expect(requestsTo(sentRequests(wx.request), SETTLE_URL(60))).toHaveLength(1)
@@ -825,6 +828,29 @@ describe('#84 订单列表 · 待付行结清', () => {
     // 失败不刷新：这一单还留在待付组（用户可再点一次）。
     expect(idsOf(page, 'arrearsOrders')).toEqual([60])
     expect(sentRequests(wx.request)).toHaveLength(6)
+  })
+
+  it('⚠️ 探针不是文案：只含「已结清」三个字的 3002 不再算成功（B7）', async () => {
+    // 从前判据是 `message.includes(SETTLE_COPY.success)` —— 于是**界面文案成了协议**：
+    // 给 toast 润个色，就会把「重复结清」重新归类成失败。
+    // 现在认的是服务端那句完整的话（`SETTLE_MESSAGE_PROBE`）；
+    // 只命中 toast 文案三个字的 3002 属于「同码不同因」，按失败归因。
+    const owed = arrearsRow(60)
+    const { wx, page } = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody([owed], 1),
+      arrearsBody(1, 3600),
+      listBody([owed], 1),
+      { code: 3002, message: SETTLE_COPY.success, data: null },
+    ])
+
+    ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 60 } })
+    await settle()
+
+    // 失败态：不刷新，这一单还在待付组（只有 6 条请求 = 首查 + 那一次结清）。
+    expect(sentRequests(wx.request)).toHaveLength(6)
+    expect(idsOf(page, 'arrearsOrders')).toEqual([60])
   })
 
   it('⚠️ 网络失败：一句「没收到结果」+ **不自动重试**（结清不是资金幂等响应）', async () => {

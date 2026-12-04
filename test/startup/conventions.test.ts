@@ -44,6 +44,7 @@ import {
   NEARBY_COPY,
   ARREARS_COPY,
   SETTLE_COPY,
+  SETTLE_MESSAGE_PROBE,
   ARREARS_GATE_COPY,
 } from '../../miniprogram/startup/copy'
 
@@ -673,6 +674,28 @@ describe('文案的「同一个值只有一个家」', () => {
       const hits = source.split(`'${literal}'`).length - 1
       expect(hits, `「${literal}」在 copy.ts 里出现了 ${hits} 次 —— 它只能有一个家`).toBe(1)
     }
+  })
+
+  it('⚠️ 结清的**探针**与 **toast 文案**是两个常量，且探针只有一个家（B7）', () => {
+    // 判据曾是 `message.includes(SETTLE_COPY.success)` —— 界面文案成了协议：
+    // 给 toast 润个色就把「重复结清」重新归类成失败。
+    // ⇒ 探针是服务端那句话（协议），success 是给人看的那句话（文案），各管一件事。
+    expect(SETTLE_MESSAGE_PROBE).toBe('已结清，无待付金额')
+    expect(SETTLE_COPY.success).toBe('已结清')
+    expect(SETTLE_MESSAGE_PROBE).not.toBe(SETTLE_COPY.success)
+
+    // 探针的完整字面量只许出现在 `copy.ts`（它的家）；别处只能按引用取值。
+    const home = rel(join(startupDir, 'copy.ts'))
+    const offenders = collect(miniprogramDir, ['.ts', '.wxml', '.js'])
+      .filter((file) => file !== join(startupDir, 'copy.ts'))
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes(SETTLE_MESSAGE_PROBE))
+      .map(rel)
+
+    expect(
+      offenders,
+      `探针「${SETTLE_MESSAGE_PROBE}」出现在这些文件里 —— 它只能有一个家（${home}）：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([])
   })
 
   it('⚠️ 确认弹窗的「取消」不再被任何表重新抄一遍', () => {

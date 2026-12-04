@@ -33,7 +33,7 @@
 // 判定在 `utils/order-amounts.ts`（谁在待付组），链路在这里（点下去发生什么）。
 
 import { settleOrder } from '../api/orders'
-import { SETTLE_COPY } from '../startup/copy'
+import { SETTLE_COPY, SETTLE_MESSAGE_PROBE } from '../startup/copy'
 import { showToast } from './feedback'
 import { CODE_ORDER_STATE_CHANGED } from './order-codes'
 
@@ -47,10 +47,14 @@ export interface SettleOutcome {
  * 服务端那句话是不是「已结清」。
  *
  * ⚠️ 认字不认码的理由见文件头：`3002` 同时表示「已结清」「未闭合」「不可计算」，
- * 而只有第一种是「用户要的事已经发生」。后端文案逐字「已结清，无待付金额」。
+ * 而只有第一种是「用户要的事已经发生」。
+ *
+ * ⚠️⚠️ 比的是**协议探针**（`SETTLE_MESSAGE_PROBE`），不是 toast 文案
+ * （`SETTLE_COPY.success`）：判据一旦绑在界面上那句话上，改一句提示就会把
+ * 「重复结清」重新归类成失败 —— 界面文案不该定义协议。
  */
 function alreadySettled(message: string | null): boolean {
-  return message !== null && message.includes(SETTLE_COPY.success)
+  return message !== null && message.includes(SETTLE_MESSAGE_PROBE)
 }
 
 /** 业务失败的那一句 —— 服务端给了就说服务端那句，没给才用兜底。 */
