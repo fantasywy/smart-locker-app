@@ -658,6 +658,8 @@ describe('#62 柜机页 · 确认弹层与建单', () => {
     await settle()
 
     expect(page.data.submitError).toBe(LOCKER_PAGE_COPY.cellTypeFullReason)
+    // ⚠️ 「去结清」只属于 `5005` —— 别的业务失败一律不弹它（#85）。
+    expect(mocks.confirm).not.toHaveBeenCalled()
   })
 })
 
