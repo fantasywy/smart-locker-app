@@ -306,7 +306,9 @@ describe('#64 订单详情 · 文案与共享状态表', () => {
   it('⚠️ 费用与结构的文案逐字', () => {
     expect(ORDER_COPY).toMatchObject({
       referenceLabel: '参考金额',
-      referenceNote: '以取件支付时服务端计算为准',
+      referenceNote: '以取件时服务端计算为准',
+      receivableLabel: '本次应收',
+      unpaidLabel: '待付',
       baseFeeLabel: '基础费',
       overtimeFeeLabel: '超时费',
       discountLabel: '优惠',
@@ -641,7 +643,7 @@ describe('#64 订单详情 · 费用矩阵', () => {
     expect(viewOf(page).showReference).toBe(true)
     expect(viewOf(page).referenceLabel).toBe(ORDER_COPY.referenceLabel)
     expect(viewOf(page).referenceAmount).toBe('¥18.00')
-    expect(viewOf(page).referenceNote).toBe('以取件支付时服务端计算为准')
+    expect(viewOf(page).referenceNote).toBe('以取件时服务端计算为准')
     expect(viewOf(page).showPaid).toBe(false)
   })
 
@@ -692,21 +694,26 @@ describe('#64 订单详情 · 费用矩阵', () => {
     expect(viewOf(page).paidAmount).toBe('¥18.00')
   })
 
-  it('⚠️ `TIMEOUT` 未取件未支付：参考金额 + 说明，不出现「还需支付」', async () => {
+  it('⚠️ `TIMEOUT` 未取件未支付：说「本次应收」与定格的未收，不出现「参考」与「还需支付」', async () => {
     const { page } = await enter({ id: String(ORDER_ID) }, [
       detailBody({
         status: 4,
         startAt: '2025-04-01T09:00:00+08:00',
         endAt: null,
-        estimatedAmount: 2400,
+        estimatedAmount: 9900,
+        unpaid: 2400,
         pickupCode: '385214',
       }),
     ])
 
     expect(viewOf(page).showFeeDetail).toBe(false)
-    expect(viewOf(page).referenceAmount).toBe('¥24.00')
-    expect(viewOf(page).referenceNote).toBe(ORDER_COPY.referenceNote)
+    expect(viewOf(page).showReference).toBe(false)
+    expect(viewOf(page).showReceivable).toBe(true)
+    expect(viewOf(page).receivableLabel).toBe(ORDER_COPY.receivableLabel)
+    expect(viewOf(page).receivableAmount).toBe('¥24.00')
+    expect(viewOf(page).referenceNote).toBe('')
     expect(viewOf(page).showPaid).toBe(false)
+    expect(JSON.stringify(viewOf(page))).not.toContain('参考')
     expect(JSON.stringify(viewOf(page))).not.toContain('还需支付')
   })
 
@@ -741,6 +748,119 @@ describe('#64 订单详情 · 费用矩阵', () => {
     expect(viewOf(page).referenceAmount).toBe('¥1,234.56')
     expect(detailSource()).not.toContain('/ 100')
     expect(detailSource()).not.toContain('/100')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #86 金额四口径
+// ---------------------------------------------------------------------------
+
+describe('#86 订单详情 · 金额四口径（参考金额 / 本次应收 / 待付 / 实付）', () => {
+  type AmountKind = 'reference' | 'receivable' | 'unpaid' | 'paid'
+
+  interface FeeCase {
+    name: string
+    body: Record<string, unknown>
+    kind: AmountKind
+    label: string
+    amount: string
+  }
+
+  const cases: readonly FeeCase[] = [
+    {
+      name: '未定价 → 参考金额（永远带「参考」）',
+      body: storedBody(),
+      kind: 'reference',
+      label: ORDER_COPY.referenceLabel,
+      amount: '¥18.00',
+    },
+    {
+      name: '已定价超时单 → 本次应收（取定格未收，不取还在涨的 estimatedAmount）',
+      body: detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: 2400,
+        pickupCode: '385214',
+      }),
+      kind: 'receivable',
+      label: ORDER_COPY.receivableLabel,
+      amount: '¥24.00',
+    },
+    {
+      name: '已交付欠费 → 待付（不是空白，也不是实付）',
+      body: arrearsBody(),
+      kind: 'unpaid',
+      label: ORDER_COPY.unpaidLabel,
+      amount: '¥36.00',
+    },
+    {
+      name: '结清之后 → 实付',
+      body: settledBody(),
+      kind: 'paid',
+      label: ORDER_COPY.paidLabel,
+      amount: '¥36.00',
+    },
+  ]
+
+  for (const item of cases) {
+    it(`⚠️ ${item.name}`, async () => {
+      const { page } = await enter({ id: String(ORDER_ID) }, [item.body])
+      const view = viewOf(page)
+
+      const shown: Record<AmountKind, boolean> = {
+        reference: view.showReference === true,
+        receivable: view.showReceivable === true,
+        unpaid: view.showUnpaid === true,
+        paid: view.showPaid === true,
+      }
+      const labels: Record<AmountKind, unknown> = {
+        reference: view.referenceLabel,
+        receivable: view.receivableLabel,
+        unpaid: view.unpaidLabel,
+        paid: view.paidLabel,
+      }
+      const amounts: Record<AmountKind, unknown> = {
+        reference: view.referenceAmount,
+        receivable: view.receivableAmount,
+        unpaid: view.unpaidAmount,
+        paid: view.paidAmount,
+      }
+
+      expect(shown[item.kind], `应只显示「${item.kind}」这一种金额`).toBe(true)
+      for (const kind of Object.keys(shown) as AmountKind[]) {
+        if (kind !== item.kind) expect(shown[kind], `${kind} 不应同时出现`).toBe(false)
+      }
+      expect(labels[item.kind]).toBe(item.label)
+      expect(amounts[item.kind]).toBe(item.amount)
+    })
+  }
+
+  it('⚠️ 已定价的单连「参考」二字都不出现（金额词与说明句都算）', async () => {
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: 2400,
+      }),
+    ])
+
+    expect(viewOf(page).showReference).toBe(false)
+    expect(JSON.stringify(viewOf(page))).not.toContain('参考')
+  })
+
+  it('⚠️ 实收为 0 时不画「实付 ¥0.00」—— 明细照常，总额那一行不渲染', async () => {
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      paidBody({ payAmount: 0 }),
+    ])
+
+    expect(viewOf(page).showFeeDetail).toBe(true)
+    expect(viewOf(page).showPaid).toBe(false)
+    expect(viewOf(page).paidAmount).toBe('')
+    expect(JSON.stringify(viewOf(page))).not.toContain('¥0.00')
   })
 })
 

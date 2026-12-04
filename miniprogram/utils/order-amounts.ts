@@ -67,6 +67,18 @@ export function arrearsAmountOf(order: ArrearsFields): number | null {
 }
 
 /**
+ * **结清之后的实付额**（分）—— `payAmount` 为空或 **0** 时返回 `null`。
+ *
+ * ⚠️ 0 不画成「实付 ¥0.00」：`GLOSSARY.md`「实付」明确欠费单上没有实付可言，
+ * 把 0 写成一个已收金额是句假话（#86 AC4：「实付 ¥0」在全站不再出现）。
+ * 金额位该说「待付」的时候由 `arrearsAmountOf` 负责，这里只回答「收过钱没有」。
+ */
+export function settledAmountOf(order: { payAmount: number | null }): number | null {
+  const payAmount = order.payAmount
+  return payAmount !== null && payAmount > 0 ? payAmount : null
+}
+
+/**
  * 待付汇总条的一句话 —— 「待付 N 笔 · ¥X」。
  *
  * `13.25` 只回 `{orderCount, totalUnpaid}`：**N 与总额都是服务端的事实**，
