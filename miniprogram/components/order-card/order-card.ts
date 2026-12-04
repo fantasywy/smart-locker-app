@@ -16,13 +16,17 @@
 //   • 待存入：`cellNo`（无时间）、无取件码、无金额、主行动「继续等待关门」；
 //   • 已存入未支付：`cellNo · 存入时间`、取件码、参考金额、主行动「开门取件」；
 //   • 已存入已支付：同上，金额词改成「实付」；
-//   • 已超时：`cellNo · 存入时间`、取件码、参考金额、主行动「开门取件」；
+//   • 已超时：`cellNo · 存入时间`、取件码、**本次应收**（定格未收 `unpaid`；
+//     `estimatedAmount` 对已超时单还在按 now() 涨，不得拿来当数）、主行动「开门取件」；
 //   • 已完成 / 超时结束 / 已结束：`cellNo · 取件时间`、无取件码、实付（超时结束用「已付」）、无行动；
 //   • 已退款：不显示金额（13.9 不下发退款额，把 `payAmount` 写成「实付」等于说钱没退）；
 //   • 已取消：不显示 `cellNo` 与时间（格口已释放，写了会指向一扇不属于他的门）。
 //   • 待付组（`arrears`）：金额只说「待付 ¥X」（取自 `unpaid`），行动位**由宿主给词**
 //     （`primaryAction`）—— 欠费单的物已经交付了，「取件」只会 `3002`；而「该不该结清」
 //     是宿主用 `utils/order-amounts.ts` 判过的派生视图，卡片拿不到那个判定，也不该拿。
+//
+// ⚠️ **实收为 0 不画「实付 ¥0.00」**（#86）：`payAmount` 为 0 时金额位整块不渲染，
+// 而不是把 0 说成一次已收的钱（`GLOSSARY.md`「实付」）。
 //
 // ## 四条边界
 //
@@ -41,6 +45,8 @@
 import { ORDER_COPY, PICKUP_SHEET_COPY } from '../../startup/copy'
 import { formatOrderTimeInProgress, formatOrderTime } from '../../utils/datetime'
 import { formatMoney } from '../../utils/money'
+import { settledAmountOf } from '../../utils/order-amounts'
+import { amountViewOf, isPricedOrder } from '../../utils/order-pricing'
 import { resolveOrderStatus } from '../../utils/order-status'
 import type { OrderStatusBadge } from '../../utils/order-status'
 import type { OrderCardOrder } from '../../types/orders'
@@ -161,7 +167,17 @@ function amountOf(
   // ⚠️ 它跨 `status 3` 与 `status 4` 两种终态，所以必须排在逐状态矩阵**之前**：
   // 走下面的分支，超时结束单会说「已付」、已完成单会说「实付」，两句都是假话。
   if (variant === 'arrears') {
-    if (order.unpaid === null) return none
+    if (order.unpaid === null || order.unpaid <= 0) return none
+    return {
+      showAmount: true,
+      amountLabel: ORDER_COPY.unpaidLabel,
+      amount: formatMoney(order.unpaid),
+    }
+  }
+
+  // 已交付 ∧ 未收 > 0 —— 不论宿主把它放在哪一组，金额位都只能说「待付」。
+  // （待付组有自己的查询，交错的瞬间也可能出现在历史组；画成空白或「实付」都是假话。）
+  if (order.endAt !== null && order.unpaid !== null && order.unpaid > 0) {
     return {
       showAmount: true,
       amountLabel: ORDER_COPY.unpaidLabel,
@@ -170,11 +186,13 @@ function amountOf(
   }
 
   if (status.key === 'stored') {
-    if (order.payAmount !== null) {
+    if (isPricedOrder(order)) {
+      const settled = settledAmountOf(order)
+      if (settled === null) return none
       return {
         showAmount: true,
         amountLabel: ORDER_COPY.paidLabel,
-        amount: formatMoney(order.payAmount),
+        amount: formatMoney(settled),
       }
     }
     if (order.estimatedAmount !== null) {
@@ -188,27 +206,44 @@ function amountOf(
   }
 
   if (status.key === 'timeout') {
-    if (order.estimatedAmount === null) return none
-    return {
-      showAmount: true,
-      amountLabel: ORDER_COPY.referenceLabel,
-      amount: formatMoney(order.estimatedAmount),
+    // 已超时未取件的单**已经定价**：应收在超时置位那一刻定格，就是行上的 `unpaid`。
+    // 服务端对这类单的 `estimatedAmount` 仍按 now() 现算（known bias，客户端不修），
+    // 拿它当金额就是「同一屏先后两个数」。
+    const view = amountViewOf(order)
+    if (view.amount !== null) {
+      return {
+        showAmount: true,
+        amountLabel: view.priced ? ORDER_COPY.receivableLabel : ORDER_COPY.referenceLabel,
+        amount: formatMoney(view.amount),
+      }
     }
+    // `unpaid` 为 0（旧客端已通过 13.11 付清）时确认层不再画「这次要付多少」，
+    // 但卡片仍可如实说「已付」而不是退回「参考」。
+    const settled = settledAmountOf(order)
+    if (settled !== null) {
+      return {
+        showAmount: true,
+        amountLabel: ORDER_COPY.timeoutPaidLabel,
+        amount: formatMoney(settled),
+      }
+    }
+    return none
   }
 
-  if (order.payAmount === null) return none
+  const settled = settledAmountOf(order)
+  if (settled === null) return none
   if (status.key === 'timeoutEnd') {
     return {
       showAmount: true,
       amountLabel: ORDER_COPY.timeoutPaidLabel,
-      amount: formatMoney(order.payAmount),
+      amount: formatMoney(settled),
     }
   }
   if (status.key === 'completed' || status.key === 'ended') {
     return {
       showAmount: true,
       amountLabel: ORDER_COPY.paidLabel,
-      amount: formatMoney(order.payAmount),
+      amount: formatMoney(settled),
     }
   }
   return none

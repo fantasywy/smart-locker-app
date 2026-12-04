@@ -5,7 +5,8 @@
 //   ① 状态摘要：状态标签（与订单列表同一张表）+ 关键时间；
 //   ② 取件码：有值时常驻、不折叠；
 //   ③ 柜机信息：站点名 / 柜机码 / 档位 + `cellNo`；
-//   ④ 费用：未支付只有参考金额 + 一句说明；已支付才画明细；
+//   ④ 费用：金额位同一时刻只有一种说法 —— 参考金额（未定价）/ 本次应收（已定价）/
+//      待付（已交付未结清）/ 实付（结清之后，`TIMEOUT` 单用「已付」）；已支付才画明细；
 //   ⑤ 时间轴：只读 `event` 码，后端 `title` 一律不上屏；
 //   ⑥ 支付记录：`payments.length > 0` 才出现，只写「本次支付」+ 时间。
 //
@@ -13,8 +14,9 @@
 //
 // 1. **不展示订单号 / 支付单号 / 渠道 / 手机号**（spec §14.5）。这些字段在 DTO 里
 //    如实存在，但本页一个都不搬进 `data` —— 少搬一个字段，就少一条上屏的路。
-// 2. **金额四词各归各位**：参考金额永远带「参考」；普通单写「实付」；`TIMEOUT` 单
-//    写「已付」；支付记录写「本次支付」。页面**不写 `/100`**，只调 `formatMoney()`。
+// 2. **金额四词各归各位**：参考金额永远带「参考」；已定价说「本次应收」；已交付
+//    未结清说「待付」；结清之后普通单写「实付」、`TIMEOUT` 单写「已付」；支付记录
+//    写「本次支付」。页面**不写 `/100`**，只调 `formatMoney()`。
 // 3. **每次 `onShow` 静默刷新**：从等待页 / 支付层回来后必须看到最新状态。
 //    首屏用骨架屏，后续刷新**不切回骨架**（否则每次回前台整页闪一下）。
 //
@@ -51,7 +53,8 @@ import {
 import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatFullTime, formatOrderTime } from '../../utils/datetime'
 import { formatMoney } from '../../utils/money'
-import { isArrearsOrder } from '../../utils/order-amounts'
+import { arrearsAmountOf, isArrearsOrder, settledAmountOf } from '../../utils/order-amounts'
+import { amountViewOf, isPricedOrder } from '../../utils/order-pricing'
 import { settleOneOrder } from '../../utils/order-settle'
 import { canPickupOrder, isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
 import { WAITING_PATH } from '../../utils/routes'
@@ -124,6 +127,14 @@ interface OrderDetailPageData {
   referenceAmount: string
   showReference: boolean
   referenceNote: string
+  /** 已定价（未闭合超时单）：应收已定格，词是「本次应收」。 */
+  receivableLabel: string
+  receivableAmount: string
+  showReceivable: boolean
+  /** 已交付 ∧ 未收 > 0：金额位只说「待付」。 */
+  unpaidLabel: string
+  unpaidAmount: string
+  showUnpaid: boolean
   paidLabel: string
   paidAmount: string
   showPaid: boolean
@@ -227,27 +238,56 @@ function lockerViewOf(detail: OrderDetailResponse): Partial<OrderDetailPageData>
 }
 
 /**
- * ④ 费用 —— spec §7 的费用矩阵，五个分支一个不少。
+ * ④ 费用 —— spec §7 的费用矩阵 + #86 的金额四口径。
  *
- * ⚠️ `payAmount` 是「有没有支付」的唯一事实：未支付时三个明细字段都是 `null`，
- * 此时画明细行等于凭空造账。`TIMEOUT` 单已支付时金额词是「已付」，普通单是「实付」。
+ * 金额位**同一时刻只有一种说法**，顺序就是优先级：
  *
- * ⚠️ **不显示「还需支付」**：补缴差额客户端不自算、也不上屏（spec §14.2）。
+ *   1. 已交付 ∧ 未收 > 0 → **待付**（`unpaid`）—— 它跨 `status 3` / `4`，
+ *      必须排在「已支付」之前：欠费单上写「实付」是句假话，写「参考金额」是拿
+ *      一个不作数的词去指一笔已经确定的债；
+ *   2. 已支付（`payAmount` 有值）→ 明细 + **实付**（`TIMEOUT` 单用「已付」）；
+ *   3. 已定价（未闭合超时单）→ **本次应收**（定格未收 `unpaid`；`estimatedAmount`
+ *      对已超时单仍按 now() 涨，不得拿来当数）；
+ *   4. 其余 → **参考金额**（`estimatedAmount`，永远带「参考」）。
  *
+ * ⚠️ **实收为 0 不画「实付 ¥0.00」**：明细照常，总额那一行不渲染（#86 AC4）。
  * ⚠️ 已取消整块不渲染 —— 取消不产生费用，留一块空表只会让人以为有账没结。
  */
 function feeViewOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
+  // 每个分支都从「全部关掉」开始：金额位只允许一种说法，也避免上一次渲染的
+  // 词与数留在 `data` 里被模板的另一条 `wx:if` 捡到。
+  const cleared: Partial<OrderDetailPageData> = {
+    showFee: true,
+    showFeeDetail: false,
+    feeRows: [],
+    referenceLabel: '',
+    referenceAmount: '',
+    showReference: false,
+    referenceNote: '',
+    receivableLabel: '',
+    receivableAmount: '',
+    showReceivable: false,
+    unpaidLabel: '',
+    unpaidAmount: '',
+    showUnpaid: false,
+    paidLabel: '',
+    paidAmount: '',
+    showPaid: false,
+  }
+
   if (order.status === 7) {
+    return { ...cleared, showFee: false }
+  }
+
+  // 待付：已交付 ∧ 未收 > 0。金额只从 `unpaid` 取（`utils/order-amounts.ts` 判过），
+  // 客户端不拿 `payAmount` 反推。
+  const arrears = arrearsAmountOf(order)
+  if (arrears !== null) {
     return {
-      showFee: false,
-      showFeeDetail: false,
-      feeRows: [],
-      showReference: false,
-      referenceAmount: '',
-      referenceNote: '',
-      showPaid: false,
-      paidLabel: '',
-      paidAmount: '',
+      ...cleared,
+      showUnpaid: true,
+      unpaidLabel: ORDER_COPY.unpaidLabel,
+      unpaidAmount: formatMoney(arrears),
     }
   }
 
@@ -263,32 +303,42 @@ function feeViewOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
     if (order.discount !== null && order.discount > 0) {
       feeRows.push({ label: ORDER_COPY.discountLabel, amount: formatMoney(order.discount) })
     }
+    const settled = settledAmountOf(order)
     return {
-      showFee: true,
+      ...cleared,
       showFeeDetail: true,
       feeRows,
-      showReference: false,
-      referenceAmount: '',
-      referenceNote: '',
-      showPaid: true,
-      paidLabel: order.status === 4 ? ORDER_COPY.timeoutPaidLabel : ORDER_COPY.paidLabel,
-      paidAmount: formatMoney(order.payAmount),
+      showPaid: settled !== null,
+      paidLabel:
+        settled === null
+          ? ''
+          : order.status === 4
+            ? ORDER_COPY.timeoutPaidLabel
+            : ORDER_COPY.paidLabel,
+      paidAmount: settled === null ? '' : formatMoney(settled),
     }
   }
 
-  // 未支付：只有参考金额与说明。`estimatedAmount` 缺失时整行不渲染，
-  // 但说明句仍然成立（取件时由服务端算）。
+  // 已定价但还没支付（未闭合超时单）：应收已定格，词是「本次应收」。
+  if (isPricedOrder(order)) {
+    const view = amountViewOf(order)
+    return {
+      ...cleared,
+      showReceivable: view.amount !== null,
+      receivableLabel: view.amount === null ? '' : ORDER_COPY.receivableLabel,
+      receivableAmount: view.amount === null ? '' : formatMoney(view.amount),
+    }
+  }
+
+  // 未定价：参考金额 + 一句说明。说明句只在**还没取件**时成立 —— 取件之后
+  // 金额已经定格，再谈「以取件时计算」就是又一句过期的话。
   return {
-    showFee: true,
-    showFeeDetail: false,
-    feeRows: [],
+    ...cleared,
     showReference: order.estimatedAmount !== null,
+    referenceLabel: order.estimatedAmount === null ? '' : ORDER_COPY.referenceLabel,
     referenceAmount:
       order.estimatedAmount === null ? '' : formatMoney(order.estimatedAmount),
-    referenceNote: ORDER_COPY.referenceNote,
-    showPaid: false,
-    paidLabel: '',
-    paidAmount: '',
+    referenceNote: order.endAt === null ? ORDER_COPY.referenceNote : '',
   }
 }
 
@@ -646,6 +696,12 @@ Component<OrderDetailPageData, Record<string, never>, OrderDetailPageMethods, []
     referenceAmount: '',
     showReference: false,
     referenceNote: '',
+    receivableLabel: ORDER_COPY.receivableLabel,
+    receivableAmount: '',
+    showReceivable: false,
+    unpaidLabel: ORDER_COPY.unpaidLabel,
+    unpaidAmount: '',
+    showUnpaid: false,
     paidLabel: '',
     paidAmount: '',
     showPaid: false,

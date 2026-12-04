@@ -358,7 +358,7 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     expect(instance.data.showAction).toBe(true)
   })
 
-  it('⚠️ 已超时（未取件）：格口 · 存入时间、取件码、参考金额、主行动「开门取件」', async () => {
+  it('⚠️ 已超时（未取件、已定价）：格口 · 存入时间、取件码、**本次应收**（定格未收，不是还在涨的预估）', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-23T12:00:00+08:00'))
     const instance = await render(
@@ -366,7 +366,10 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
         status: 4,
         startAt: '2025-04-01T09:00:00+08:00',
         endAt: null,
-        estimatedAmount: 2400,
+        // 服务端对已超时单的预估仍按 now() 现算（known bias，不在客户端修） ——
+        // 它不是定格的应收，金额位不得拿它当数。
+        estimatedAmount: 9900,
+        unpaid: 2400,
         pickupCode: '385214',
       }),
       'active',
@@ -374,8 +377,10 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
 
     expect(instance.data.cellLine).toBe('S03 · 存入 2025-04-01 09:00')
     expect(instance.data.showPickupCode).toBe(true)
-    expect(instance.data.amountLabel).toBe(ORDER_COPY.referenceLabel)
+    expect(instance.data.amountLabel).toBe(ORDER_COPY.receivableLabel)
+    expect(instance.data.amountLabel).toBe('本次应收')
     expect(instance.data.amount).toBe('¥24.00')
+    expect(JSON.stringify(instance.data)).not.toContain('参考')
     expect(instance.data.actionLabel).toBe(PICKUP_SHEET_COPY.pickupAction)
   })
 
@@ -621,5 +626,160 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
 
     expect(instance.data.showAmount).toBe(false)
     expect(instance.data.amount).toBe('')
+  })
+})
+
+describe('#86 order-card · 金额四口径（参考金额 / 本次应收 / 待付 / 实付）', () => {
+  interface AmountCase {
+    name: string
+    current: OrderSummary
+    variant: 'active' | 'arrears' | 'history'
+    label: string
+    amount: string
+  }
+
+  const storedAt = '2025-04-01T09:00:00+08:00'
+  const endedAt = '2025-04-01T10:30:00+08:00'
+
+  const cases: readonly AmountCase[] = [
+    {
+      name: '未定价（已存入未取件）→ 参考金额（永远带「参考」二字）',
+      current: order({
+        status: 2,
+        startAt: storedAt,
+        estimatedAmount: 1800,
+        pickupCode: '385214',
+      }),
+      variant: 'active',
+      label: ORDER_COPY.referenceLabel,
+      amount: '¥18.00',
+    },
+    {
+      name: '已定价超时单（未取件）→ 本次应收（取定格的 unpaid，不取还在涨的 estimatedAmount）',
+      current: order({
+        status: 4,
+        startAt: storedAt,
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: 2400,
+        pickupCode: '385214',
+      }),
+      variant: 'active',
+      label: ORDER_COPY.receivableLabel,
+      amount: '¥24.00',
+    },
+    {
+      name: '已定价超时单（旧客端已付）→ 已付，也不退回「参考」',
+      current: order({
+        status: 4,
+        startAt: storedAt,
+        endAt: null,
+        payAmount: 2400,
+        unpaid: 0,
+        paid: true,
+      }),
+      variant: 'active',
+      label: ORDER_COPY.timeoutPaidLabel,
+      amount: '¥24.00',
+    },
+    {
+      name: '已交付欠费（待付组）→ 待付',
+      current: order({
+        status: 3,
+        startAt: storedAt,
+        endAt: endedAt,
+        payAmount: null,
+        unpaid: 3600,
+        paid: false,
+      }),
+      variant: 'arrears',
+      label: ORDER_COPY.unpaidLabel,
+      amount: '¥36.00',
+    },
+    {
+      name: '已交付欠费（即使落在历史变体）→ 待付，不是一片空白',
+      current: order({
+        status: 3,
+        startAt: storedAt,
+        endAt: endedAt,
+        payAmount: null,
+        unpaid: 3600,
+        paid: false,
+      }),
+      variant: 'history',
+      label: ORDER_COPY.unpaidLabel,
+      amount: '¥36.00',
+    },
+    {
+      name: '结清之后（已完成）→ 实付',
+      current: order({
+        status: 3,
+        startAt: storedAt,
+        endAt: endedAt,
+        payAmount: 3600,
+        unpaid: null,
+        paid: true,
+      }),
+      variant: 'history',
+      label: ORDER_COPY.paidLabel,
+      amount: '¥36.00',
+    },
+    {
+      name: '结清之后（超时结束）→ 已付（TIMEOUT 单不说「已付清」）',
+      current: order({
+        status: 4,
+        startAt: storedAt,
+        endAt: endedAt,
+        payAmount: 2400,
+        unpaid: 0,
+        paid: true,
+      }),
+      variant: 'history',
+      label: ORDER_COPY.timeoutPaidLabel,
+      amount: '¥24.00',
+    },
+  ]
+
+  for (const item of cases) {
+    it(`⚠️ ${item.name}`, async () => {
+      const instance = await render(item.current, item.variant)
+
+      expect(instance.data.showAmount).toBe(true)
+      expect(instance.data.amountLabel).toBe(item.label)
+      expect(instance.data.amount).toBe(item.amount)
+    })
+  }
+
+  it('⚠️ 实收为 0 时不画「实付 ¥0」—— 金额位整块不渲染', async () => {
+    const instance = await render(
+      order({
+        status: 3,
+        startAt: storedAt,
+        endAt: endedAt,
+        payAmount: 0,
+        unpaid: null,
+        paid: true,
+      }),
+      'history',
+    )
+
+    expect(instance.data.showAmount).toBe(false)
+    expect(JSON.stringify(instance.data)).not.toContain('¥0.00')
+  })
+
+  it('⚠️ 未定价的超时单（unpaid 为 null）：未知 ≠ 零，一个数都不画，也不退回「参考」', async () => {
+    const instance = await render(
+      order({
+        status: 4,
+        startAt: storedAt,
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+      'active',
+    )
+
+    expect(instance.data.showAmount).toBe(false)
+    expect(JSON.stringify(instance.data)).not.toContain('参考')
   })
 })

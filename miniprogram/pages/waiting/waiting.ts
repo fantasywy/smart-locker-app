@@ -12,8 +12,8 @@
 // 全部由 `13.9` 的 `status` / `startAt` / `endAt` / `payAmount` 派生：
 //
 //   status=7                      → cancelled（订单已取消）
-//   status=3                      → picked（已完成取件 + 实付）
-//   status=4 且 endAt != null     → timeoutEnd（已完成取件 + 超时结束 + 已付）
+//   status=3                      → picked（已完成取件 + 实付 / 待付）
+//   status=4 且 endAt != null     → timeoutEnd（已完成取件 + 超时结束 + 已付 / 待付）
 //   status=5 / 6                  → ended（已结束 / 已退款）
 //   status=2 且 startAt != null   → stored（已存入 + 取件码）
 //   其余（含 status=4 且 endAt=null → 取件等待）→ waiting
@@ -40,9 +40,15 @@
 
 import { cancelOrder, getOrderDetail, pickupOrder } from '../../api/orders'
 import type { OrderDetailOrder, OrderDetailResponse } from '../../types/orders'
-import { ORDER_LIST_PATH, PAGE_TITLES, WAITING_PAGE_COPY } from '../../startup/copy'
+import {
+  ARREARS_COPY,
+  ORDER_LIST_PATH,
+  PAGE_TITLES,
+  WAITING_PAGE_COPY,
+} from '../../startup/copy'
 import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatMoney } from '../../utils/money'
+import { arrearsAmountOf, settledAmountOf } from '../../utils/order-amounts'
 import { isTimeoutAwaitingPickup, resolveOrderStatus } from '../../utils/order-status'
 import { scanToLocker } from '../../utils/scan-locker'
 
@@ -321,15 +327,25 @@ function enterMissing(page: WaitingPageInstance): void {
   })
 }
 
-/** 取件终局的金额块 —— 只有 `payAmount` 有值时才渲染。 */
+/**
+ * 取件终局的金额块 —— 三种说法按优先级，同一时刻只有一种：
+ *
+ *   1. 已交付 ∧ 未收 > 0 → **待付**（`unpaid`）—— 欠费单跨 `status 3` / `4`，
+ *      这两条终局分支都得先问它：写「实付」是假话，整块吞掉则是让用户以为没账；
+ *   2. 收过钱（`payAmount > 0`）→ **实付** / `TIMEOUT` 单 **已付**；
+ *   3. `payAmount` 为空或 0 → 一个数都不画（「实付 ¥0.00」是句假话，#86 AC4）。
+ */
 function amountOf(
   order: OrderDetailOrder,
-  label: string,
+  settledLabel: string,
 ): { amountLabel: string; amountText: string } {
-  return {
-    amountLabel: label,
-    amountText: order.payAmount === null ? '' : formatMoney(order.payAmount),
+  const arrears = arrearsAmountOf(order)
+  if (arrears !== null) {
+    return { amountLabel: ARREARS_COPY.term, amountText: formatMoney(arrears) }
   }
+  const settled = settledAmountOf(order)
+  if (settled === null) return { amountLabel: '', amountText: '' }
+  return { amountLabel: settledLabel, amountText: formatMoney(settled) }
 }
 
 /**
