@@ -1,8 +1,9 @@
-// **订单端点**（`13.7` 建单 / `13.9` 详情 / `13.10` 取消 / `13.11` 支付）的手写 DTO ——
-// 只做形状，没有行为。
+// **订单端点**（`13.7` 建单 / `13.9` 详情 / `13.10` 取消 / `13.11` 支付 /
+// `13.25` 待付汇总）的手写 DTO —— 只做形状，没有行为。
 //
 // 契约：API设计文档.md §13.7 (:1105-1124) / §13.9 (:1178-1197) /
-//       §13.10 (:1200-1204) / §13.11 (:1206-1235)
+//       §13.10 (:1200-1204) / §13.11 (:1206-1235) /
+//       §13.25（`GET /api/app/v1/arrears`，ADR-0004 §1）
 //
 // ⚠️ 本模块遵守**类型层与请求层分离**的硬规则（「`types/` 与 `api/` 一一对应 ——
 // 一个端点模块配一个 DTO」）。对应的端点函数在同名的
@@ -330,6 +331,22 @@ export interface OrderSummary {
   estimatedAmount: number | null
   /** 6 位取件码 —— 只在已存入未取件时返回。 */
   pickupCode: string | null
+  /**
+   * 未收金额（分）—— 已交付未结清时 `> 0`；没有欠费信息（未交付 / 已结清）为 `null`。
+   *
+   * 契约：ADR-0004 背景 4（`AppOrderListItemVO` 一直在下发，C 端从未声明）。
+   * ⚠️ 它**不是**「应付」——按用途只有一种用法：`utils/order-amounts.ts` 判待付 + 出金额。
+   */
+  unpaid: number | null
+  /**
+   * 欠费读模型 —— 后端按 `unpaid == null ? null : unpaid == 0` 算好下发。
+   *
+   * ⚠️⚠️ 它与 `PayOrderResponse.paid`（**支付回执**）是**两个东西**：
+   * 那个说的是「这一笔付过了」，这个说的是「这单还欠不欠钱」。
+   * 全站只有 `utils/order-amounts.ts` 读它（守卫见 `test/startup/conventions.test.ts`），
+   * 页面 / 组件 / `api/` 一律不碰 —— 更没有谁拿它判门开没开、订单终局。
+   */
+  paid: boolean | null
 }
 
 /**
@@ -344,11 +361,32 @@ export interface OrderListResponse {
 }
 
 /**
+ * `13.25` 待付汇总 —— `GET /api/app/v1/arrears`（顶层路径、无参数）。
+ *
+ * ```json
+ * { "orderCount": 2, "totalUnpaid": 3600 }
+ * ```
+ *
+ * ⚠️ 它**只回两个数，不回订单行**：待付清单要么靠订单列表自己的待付查询，
+ * 要么靠 `13.9` 详情，二者都由各自的端点负责。把汇总当成列表用会是第二本账。
+ * ⚠️ 无欠费是 `0 / 0`，不是 `null` —— 「没有欠费」与「拿不到」由请求结果区分。
+ */
+export interface ArrearsResponse {
+  /** 待付笔数 —— 用户能读懂的那个 N。 */
+  orderCount: number
+  /** 待付总额（分）—— 与前端的 `formatMoney()` 配合上屏。 */
+  totalUnpaid: number
+}
+
+/**
  * `order-card` 需要的订单视图 —— **首页卡与订单列表卡共用的唯一入参**。
  *
  * ⚠️ 它是 `OrderSummary` 的**子集**，刻意不含 `orderNo` / `lockerId` / `cellType`：
  * 卡片全程不展示订单号（spec §14.5），少搬一个字段就少一条上屏的路。
  * 页面把 `13.8` 的行映射成这个形状再交给组件；组件不认服务端的完整行。
+ *
+ * ⚠️ 带 `unpaid` 但不带 `paid`：待付组的卡片要画「待付 ¥X」，金额就在 `unpaid` 里；
+ * 「在不在待付组」已由页面用 `utils/order-amounts.ts` 判过，卡片不需要那个布尔。
  */
 export type OrderCardOrder = Pick<
   OrderSummary,
@@ -358,6 +396,7 @@ export type OrderCardOrder = Pick<
   | 'endAt'
   | 'payAmount'
   | 'estimatedAmount'
+  | 'unpaid'
   | 'pickupCode'
   | 'siteName'
   | 'lockerNo'

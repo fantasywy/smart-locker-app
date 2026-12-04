@@ -62,6 +62,8 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     payAmount: null,
     estimatedAmount: null,
     pickupCode: null,
+    unpaid: null,
+    paid: null,
     ...overrides,
   }
 }
@@ -98,7 +100,10 @@ function instantiate(def: ComponentDefinition, current: OrderSummary): CardInsta
 }
 
 /** 走一遍真实属性观察者 —— 断言看到的就是模板能拿到的渲染模型。 */
-async function render(current: OrderSummary, variant: 'home' | 'active' | 'history'): Promise<CardInstance> {
+async function render(
+  current: OrderSummary,
+  variant: 'home' | 'active' | 'history' | 'arrears',
+): Promise<CardInstance> {
   const def = await loadComponent()
   const instance = instantiate(def, current)
   instance.data.variant = variant
@@ -444,6 +449,51 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     )
 
     expect(instance.data.statusLabel).toBe('待支付')
+    expect(instance.data.showAction).toBe(false)
+  })
+
+  it('⚠️ 待付卡（arrears 变体）：金额词只说「待付」，无主行动；时间格口照常', async () => {
+    // ⚠️ #83 里待付组的主行动位**留空**（结清是 #84 的 AC）；
+    // 而「取件」在这里是错的 —— 物已交付，`/pickup` 只会返 3002。
+    const instance = await render(
+      order({
+        status: 3,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: '2025-04-01T10:30:00+08:00',
+        payAmount: null,
+        unpaid: 3600,
+        paid: false,
+      }),
+      'arrears',
+    )
+
+    expect(instance.data.showAmount).toBe(true)
+    expect(instance.data.amountLabel).toBe(ORDER_COPY.unpaidLabel)
+    expect(instance.data.amountLabel).toBe('待付')
+    expect(instance.data.amount).toBe('¥36.00')
+    expect(instance.data.showAction).toBe(false)
+    expect(instance.data.actionLabel).toBe('')
+    expect(instance.data.showPickupCode).toBe(false)
+    expect(instance.data.cellLine).toBe('S03 · 2025-04-01 10:30')
+  })
+
+  it('⚠️ 待付卡（arrears 变体）在超时结束单上也只说「待付」，不退回「已付」', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-23T12:00:00+08:00'))
+    const instance = await render(
+      order({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: '2025-04-01T11:00:00+08:00',
+        payAmount: null,
+        unpaid: 2400,
+        paid: false,
+      }),
+      'arrears',
+    )
+
+    expect(instance.data.amountLabel).toBe(ORDER_COPY.unpaidLabel)
+    expect(instance.data.amount).toBe('¥24.00')
     expect(instance.data.showAction).toBe(false)
   })
 

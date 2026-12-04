@@ -164,6 +164,37 @@ export const EMPTY_STATES = {
 } as const satisfies Record<string, { title: string; hint: string; actionLabel: string }>
 
 /**
+ * **待付**这一组的文案 —— 订单列表的待付组与首页的提示条共用（#83 / ADR-0004 §4-5）。
+ *
+ * ⚠️ 词表先行（`GLOSSARY.md`「待付」）：C 端对「已交付、未收 > 0」只有一个说法 ——
+ * **待付**。「欠费 / 未付款订单 / 逾期订单」是后端与管理端的词，C 端一句都不用。
+ * ⚠️ 「未收」是一个**金额**（`unpaid`），不是一个状态 —— 不得把它当状态渲染出来。
+ *
+ * ⚠️ 待付是**派生视图，不是生命周期阶段**（后端没有这个状态码）。所以这里没有状态标签、
+ * 也没有「待付中」一类的进行时说法：它只是一组订单 + 一个总额。
+ */
+export const ARREARS_COPY = {
+  /**
+   * 这一组与金额位上的词 —— 组标题与卡片的金额词**是同一个词**
+   * （同一个东西只有一个名字；`ORDER_COPY.unpaidLabel` 按引用取值）。
+   */
+  term: '待付',
+
+  /**
+   * 汇总条 —— 逐字模板「待付 N 笔 · ¥X」。
+   *
+   * ⚠️ `{count}` 来自 `13.25` 的 `orderCount`、`{amount}` 来自 `formatMoney(totalUnpaid)`；
+   * 两个数都是**服务端的事实**，不按已加载的行自己数（待付查询是分页的）。
+   * ⚠️ 首页提示条用的是同一句（`HOME_PAGE_COPY.arrearsHint` 按引用取值），
+   * 不另写一遍 —— 否则列表与首页会对同一笔债给出两种写法。
+   */
+  summary: '待付 {count} 笔 · {amount}',
+
+  /** 待付组还有下一页时的底部入口 —— 与进行中那一句同一个句式，**不带数量**。 */
+  more: '还有更多待付订单',
+} as const
+
+/**
  * **信用分明细页**的全部界面文案 —— spec #57 §10。
  *
  * ⚠️ 本表只有失败 / 重试两句：每行的原因来自服务端，变动值与时间由页面格式化；
@@ -227,6 +258,14 @@ export const HOME_PAGE_COPY = {
    * `N > 2` 时渲染。把数字拼进字符串的动作在页面里做，wxml 不写字面量。
    */
   viewAll: '查看全部 {count} 个',
+
+  /**
+   * 待付提示条 —— 与订单列表待付组的汇总条**同一句**（按引用取值）。
+   *
+   * ⚠️ **没有欠费时整条不存在**（ADR-0004 §5）：没有债务的提醒会在第三次被无视，
+   * 然后连有债务的那一次也一起被无视。点击进订单列表的待付组。
+   */
+  arrearsHint: ARREARS_COPY.summary,
 
   /** 订单区首屏失败标题 —— 逐字「订单加载失败」。 */
   ordersLoadFailed: '订单加载失败',
@@ -1085,6 +1124,14 @@ export const ORDER_COPY = {
   /** 未支付时唯一的一句说明 —— 不必自己算，也不必说「还需支付」。 */
   referenceNote: '以取件支付时服务端计算为准',
 
+  /**
+   * 已交付未结清时的金额词 —— **待付**（引用待付组同一个词）。
+   *
+   * ⚠️ 欠费单上**没有「实付」可言**（`payAmount` 为空或 0），金额位只能说「待付」
+   * （`GLOSSARY.md`「实付」）。也不写「应付 / 已付清」—— 两者都在全局禁用词表里。
+   */
+  unpaidLabel: ARREARS_COPY.term,
+
   /** 已支付明细的三行标签。 */
   baseFeeLabel: '基础费',
   overtimeFeeLabel: '超时费',
@@ -1223,6 +1270,15 @@ export const PICKUP_SHEET_COPY = {
 export const ORDER_LIST_COPY = {
   /** 进行中分组标题 —— 与首页那一组**同一个词**，按引用取值（不写第二遍）。 */
   activeGroup: HOME_PAGE_COPY.ordersTitle,
+
+  /**
+   * 待付分组标题 —— 引用待付的那张表（组标题与卡片金额词是同一个词）。
+   *
+   * ⚠️ 组顺序是「进行中 / 待付 / 已结束」（ADR-0004 §4）：待付**既不进进行中也不进已结束**，
+   * 因为两边都会撒谎 —— 一边说它还办着，一边说它结束了，而它只是还欠钱。
+   */
+  arrearsGroup: ARREARS_COPY.term,
+
   /** 已结束分组标题 —— 逐字。 */
   historyGroup: '已结束',
 
@@ -1232,6 +1288,16 @@ export const ORDER_LIST_COPY = {
    * ⚠️ 它只说「还有更多」，不带数量：`total` 不进入任何用户可见数量。
    */
   moreActive: '还有更多进行中订单',
+
+  /** 待付组还有下一页时的底部入口 —— 引用待付表（同一个句式只写一次）。 */
+  moreArrears: ARREARS_COPY.more,
+
+  /**
+   * 待付组顶部的汇总条 —— 「待付 N 笔 · ¥X」，与首页提示条同一句（按引用取值）。
+   *
+   * ⚠️ 它是**唯一**说出总额的地方；卡片只说单笔（「待付 ¥X」）。
+   */
+  arrearsSummary: ARREARS_COPY.summary,
 
   /** 首屏失败标题 —— 与首页订单区**同一句**（同一个失败只有一种说法），按引用取值。 */
   loadFailed: HOME_PAGE_COPY.ordersLoadFailed,

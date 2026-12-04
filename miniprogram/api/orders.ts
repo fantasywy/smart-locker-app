@@ -1,8 +1,9 @@
-// **订单端点**（`13.7` 建单 / `13.9` 详情 / `13.10` 取消 / `13.11` 支付）——
-// 手写 DTO + 请求函数，**只做搬运**。
+// **订单端点**（`13.7` 建单 / `13.9` 详情 / `13.10` 取消 / `13.11` 支付 /
+// `13.25` 待付汇总）—— 手写 DTO + 请求函数，**只做搬运**。
 //
 // 契约：API设计文档.md §13.7 (:1105-1124) / §13.9 (:1178-1197) /
-//       §13.10 (:1200-1204) / §13.11 (:1206-1235)
+//       §13.10 (:1200-1204) / §13.11 (:1206-1235) /
+//       §13.25（`GET /api/app/v1/arrears`，ADR-0004 §1）
 //
 // ⚠️ **`api/` 不含业务分支**。「`4004` 该说什么」「`8002` 该说什么」
 // 是文案层的裁决，落在页面；本模块只把异常对象交出去。
@@ -14,6 +15,7 @@
 // （「请求进行中的技术性防抖」）。
 
 import type {
+  ArrearsResponse,
   CancelOrderResponse,
   CreateOrderRequest,
   CreateOrderResponse,
@@ -30,6 +32,14 @@ import { request } from '../request/index'
 
 /** `13.7` 的路径 —— `POST /api/app/v1/orders`（契约 §13.7 :1105）。 */
 export const CREATE_ORDER_PATH = `${API_PREFIX}/orders`
+
+/**
+ * `13.25` 的路径 —— `GET /api/app/v1/arrears`。
+ *
+ * ⚠️ 它是**顶层路径**，不挂在 `/orders` 下，所以不能走 `orderPath()`。
+ * 两个数字（笔数 / 总额）是「首页提示条」与「待付组汇总条」的唯一来源。
+ */
+export const ARREARS_PATH = `${API_PREFIX}/arrears`
 
 // ⚠️ **DTO 在 `../types/orders.ts`**，不在本文件（「`types/` 与 `api/`
 // 一一对应」）。本模块只做搬运 —— 「`13.7` 不幂等 ⇒ 调用方必须自己防
@@ -156,4 +166,20 @@ export async function getOrders(
   const result = await request<OrderListResponse>(`${CREATE_ORDER_PATH}${suffix}`)
   if (!result.ok) return result
   return { ok: true, data: { records: result.data.list, total: result.data.total } }
+}
+
+/**
+ * `13.25` 待付汇总 —— `GET /api/app/v1/arrears`（顶层路径、无参数、无请求体）。
+ *
+ * @returns 成功时 `{orderCount, totalUnpaid}`；无欠费是 `0 / 0`；失败时统一异常对象
+ *
+ * ⚠️ **它只回答「欠多少」，不回答「欠哪些」**：待付清单由订单列表自己的待付查询负责
+ * （列表端点没有 `unpaid` 之类筛选参数 —— 所以那边是一条独立的分页循环）。
+ * 把汇总当成列表的数据源，等于在客户端造第二本账。
+ *
+ * ⚠️ 业务失败原样透传（不洗成 `0 / 0`）：`0 / 0` 是「确认没有欠费」，
+ * 而失败是「不知道」。两者混在一起，用户会看到「没有欠费」而按钮又被 `5005` 拦住。
+ */
+export function getArrears(): Promise<RequestResult<ArrearsResponse>> {
+  return request<ArrearsResponse>(ARREARS_PATH)
 }

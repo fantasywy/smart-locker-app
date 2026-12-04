@@ -23,6 +23,10 @@ export function cardOrderOf(order: OrderSummary): OrderCardOrder {
     endAt: order.endAt,
     payAmount: order.payAmount,
     estimatedAmount: order.estimatedAmount,
+    // 待付组的卡片要画「待付 ¥X」—— 金额就在 `unpaid` 里，不在 `payAmount` 里
+    // （欠费单的 `payAmount` 是空或 0，写成「实付」会说钱没欠）。在不在待付组由
+    // 页面用 `utils/order-amounts.ts` 判过，卡片只管画。
+    unpaid: order.unpaid,
     pickupCode: order.pickupCode,
     siteName: order.siteName,
     lockerNo: order.lockerNo,

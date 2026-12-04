@@ -1,5 +1,5 @@
 <!--
-  订单列表 —— 进行中在上、已结束在下（spec §6）。
+  订单列表 —— 进行中在上、待付居中、已结束在下（spec §6 / #83）。
 
   ⚠️ **本文件没有一句用户可见字面量**：标题 / 组标题 / 空态 / 失败与加载更多文案
   全部来自 `startup/copy.ts`，页面 `data` 只做转手。
@@ -8,12 +8,15 @@
     loading → 列表骨架（无文字）；
     loadFailed → 页内「订单加载失败 / 重试」，tabBar 仍可用；
     ready + isEmpty → `EMPTY_STATES.orders`（主行动 = 扫码存件）；
-    ready + 列表 → 两组卡片（组标题只在组非空时出现）；
+    ready + 列表 → 三组卡片（组标题只在组非空时出现）；
     ready + 加载更多失败 → 列表底部「加载失败，点击重试」。
 
   ⚠️ **不放常驻扫码入口**：空态自带主行动，非空时用户回首页 tab。
-  ⚠️ 卡片只声明 active / history 两个变体；主行动的事件由页面接线，
+  ⚠️ 卡片声明 active / arrears / history 三个变体；主行动的事件由页面接线，
      本页不画支付界面（已存入 / 已超时打开共享 `pickup-sheet`）。
+  ⚠️ **待付组的卡片不挂 `bind:action`**：物已交付，「取件」只会 3002；
+     「结清」是 #84 的 AC，本票的主行动位留空。
+  ⚠️ `id="order-list-arrears"` 是「去待付组」的滚动目标，页面里的选择器常量必须与它逐字一致。
 -->
 <navigation-bar title="{{ title }}" back="{{false}}"></navigation-bar>
 
@@ -51,6 +54,30 @@
             bind:action="onCardAction"
           />
         </view>
+      </view>
+
+      <view wx:if="{{ showArrearsGroup }}" id="order-list-arrears" class="order-list__group">
+        <view class="order-list__group-title">{{ arrearsGroupTitle }}</view>
+        <!--
+          待付汇总条 —— 「待付 N 笔 · ¥X」，两个数都来自 13.25 的服务端事实。
+          ⚠️ 拿不到汇总（请求失败）时这一条不渲染，但组与卡片照常（金额在每张卡上）。
+        -->
+        <view wx:if="{{ showArrearsSummary }}" class="order-list__summary">{{ arrearsSummaryText }}</view>
+        <view class="order-list__cards">
+          <order-card
+            wx:for="{{ arrearsOrders }}"
+            wx:key="id"
+            order="{{ item }}"
+            variant="arrears"
+            bind:tap="onCardTap"
+          />
+        </view>
+        <button
+          wx:if="{{ showMoreArrears }}"
+          class="order-list__more"
+          hover-class="order-list__more_active"
+          bindtap="onMoreArrears"
+        >{{ moreArrearsLabel }}</button>
       </view>
 
       <view wx:if="{{ showHistoryGroup }}" class="order-list__group">
