@@ -737,12 +737,15 @@ describe('#85 柜机页 · 有欠费拦新单（5005）', () => {
     expect(page.data.submitError).toBe('你有待付订单，请先结清')
   })
 
-  it('⚠️ 模板带反馈宿主 —— 缺了它 Vant 找不到 `#van-dialog`，弹窗会静默不出现', () => {
-    const wxml = readFileSync(
-      join(repoRoot, 'miniprogram', 'pages', 'locker', 'locker.wxml'),
-      'utf8',
+  it('⚠️ 模板带反馈宿主、且页面注册了它 —— 缺一项，Vant 找不到 `#van-dialog` 就静默不弹', () => {
+    const dir = join(repoRoot, 'miniprogram', 'pages', 'locker')
+    expect(readFileSync(join(dir, 'locker.wxml'), 'utf8')).toContain(
+      '<van-dialog id="van-dialog" />',
     )
-    expect(wxml).toContain('<van-dialog id="van-dialog" />')
+    const json = JSON.parse(readFileSync(join(dir, 'locker.json'), 'utf8')) as {
+      usingComponents?: Record<string, string>
+    }
+    expect(json.usingComponents?.['van-dialog']).toBe('@vant/weapp/dialog/index')
   })
 
   it('⚠️「去结清」⇒ 先设意图、再 switchTab 到订单 tab（待付组自己会消费意图）', async () => {

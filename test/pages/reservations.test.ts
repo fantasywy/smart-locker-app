@@ -68,6 +68,11 @@ const pageSource = (name: string): string =>
   stripComments(readFileSync(join(repoRoot, 'miniprogram', 'pages', name, `${name}.ts`), 'utf8'))
 const pageWxml = (name: string): string =>
   stripComments(readFileSync(join(repoRoot, 'miniprogram', 'pages', name, `${name}.wxml`), 'utf8'))
+/** 页面的 `usingComponents` —— 反馈宿主光有标签还不够，组件没注册就静默不渲染。 */
+const pageJson = (name: string): { usingComponents?: Record<string, string> } =>
+  JSON.parse(
+    readFileSync(join(repoRoot, 'miniprogram', 'pages', name, `${name}.json`), 'utf8'),
+  ) as { usingComponents?: Record<string, string> }
 
 /** 一份契约形状的 `13.13` 行。 */
 function reservation(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -880,9 +885,12 @@ describe('#85 预约创建 · 有欠费拦新预约（5005）', () => {
     expect(pageSource('reservation-create')).not.toContain('getArrears')
   })
 
-  it('⚠️ 模板带反馈宿主 —— 缺了它 Vant 找不到 `#van-dialog`，弹窗会静默不出现', async () => {
+  it('⚠️ 模板带反馈宿主、且页面注册了它 —— 缺一项，Vant 找不到 `#van-dialog` 就静默不弹', async () => {
     await mountCreate([])
     expect(pageWxml('reservation-create')).toContain('<van-dialog id="van-dialog" />')
+    expect(pageJson('reservation-create').usingComponents?.['van-dialog']).toBe(
+      '@vant/weapp/dialog/index',
+    )
   })
 
   it('⚠️「去结清」⇒ 先设意图、再 switchTab 订单 tab', async () => {
@@ -907,11 +915,14 @@ describe('#85 预约创建 · 有欠费拦新预约（5005）', () => {
 })
 
 describe('#85 开始使用预约 · 有欠费被拦（5005）', () => {
-  it('⚠️ 模板带反馈宿主（toast + dialog）—— 缺了宿主，提示与弹窗都会静默不出现', async () => {
+  it('⚠️ 模板带反馈双宿主、且都注册了 —— 缺一项，提示与弹窗都会静默不出现', async () => {
     await mountList([listBody([])])
     const wxml = pageWxml('reservation-list')
     expect(wxml).toContain('<van-toast id="van-toast" />')
     expect(wxml).toContain('<van-dialog id="van-dialog" />')
+    const components = pageJson('reservation-list').usingComponents
+    expect(components?.['van-toast']).toBe('@vant/weapp/toast/index')
+    expect(components?.['van-dialog']).toBe('@vant/weapp/dialog/index')
   })
 
   it('⚠️ 5005 → 动作点 toast 一句人话 + 弹窗带笔数；按钮仍在、不刷新、不跳转', async () => {
