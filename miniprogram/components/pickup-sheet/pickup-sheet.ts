@@ -13,16 +13,17 @@
 //
 // ## 金额只有两种口径：这单**定价了没有**
 //
-//   • **已定价**（超时单的应收在超时置位那一刻定格；已付过款的单同理）→ 「本次应收」；
-//   • **未定价**（还没到定价时刻的单，金额仍随用时增长）→ 「参考金额」，永远带「参考」。
+//   • **已定价** → 「本次应收」，取那一笔**已定格**的钱；
+//   • **未定价** → 「参考金额」，永远带「参考」二字（金额仍随用时增长，不作数）。
 //
 // 旧的三档分支（首次 / 补缴 / 重开）建立在 `13.11` 的语义上（谁付、付多少、要不要补差额），
 // 而取件不收钱，那三问全部消失了。
 //
-// ⚠️ 两个分支的**取值**都来自 `13.8` / `13.9` 的 `estimatedAmount`：契约没有把
-// `receivable` 放进订单读面（它只在 `13.23` 的响应里），所以门开之前客户端拿不到
-// 「那一笔定格值」的独立副本 —— 只有标签按定价与否分开。真正的定格金额由 `13.23`
-// 的响应回显（成功态用它），**客户端从不自算金额**。
+// ⚠️ **已定价的数从哪来**：`13.8` / `13.9` 的 `estimatedAmount` 对已超时的单仍按
+// `now()` 现算、会继续长，所以它**不能**当「本次应收」；那一单定格的钱在行上的
+// `unpaid`（支 A 口径，也正是取件后进「待付」的那一笔）。已付过款的正常单则由
+// `estimatedAmount` 回读定格值。口径判定与取值一起收在 `utils/order-pricing.ts` ——
+// 本组件只负责把它上屏，**从不自算金额**。
 //
 // ## 状态机
 //
@@ -49,7 +50,8 @@ import { pickupOrder } from '../../api/orders'
 import { PICKUP_SHEET_COPY } from '../../startup/copy'
 import { showToast } from '../../utils/feedback'
 import { formatMoney } from '../../utils/money'
-import { canPickupOrder } from '../../utils/order-status'
+import { amountViewOf } from '../../utils/order-pricing'
+import { canPickupOrder, isTimeoutAwaitingPickup } from '../../utils/order-status'
 import type { PickupOrder, PickupOrderResponse } from '../../types/orders'
 
 /** `13.23` 失败：阶段不允许（未存入 / 已闭合）、存在保管记录、超时单应收未定价（契约 §13.23）。 */
@@ -135,29 +137,12 @@ function isPickupEligible(order: PickupOrder): boolean {
   return canPickupOrder(order)
 }
 
-/**
- * **这单定价了没有** —— 金额口径的唯一判据（不再按旧的三档分支）。
- *
- *   • `payAmount` 有值：已支付定格（`13.11` 回读定格值）；
- *   • `status === 4`：超时单的应收在超时置位那一刻已定格。
- *
- * 其余（还没到定价时刻）仍会随用时增长 ⇒ 只能说「参考金额」，且永远带「参考」二字。
- * 谓词只看服务端字段，不猜金额、不比较数字。
- */
-function isPricedOrder(order: PickupOrder): boolean {
-  return order.payAmount !== null || order.status === 4
-}
-
-/**
- * **这单已经超时、还没取走** —— `3002` 的死路判据。
- *
- * `13.23` 对已超时未取件的单只有两种 `3002`：应收未定价（超时置位时费率未配置）与
- * 存在保管记录（物品已离柜）。两者都没有自助出口，重试必然再失败，所以这里既不给
- * 「状态已变化」那句（它暗示刷新一下就能继续），也不给重试按钮。
- */
-function isTimeoutAwaitingPickup(order: PickupOrder): boolean {
-  return order.status === 4 && order.endAt === null
-}
+// 金额口径（「这单定价了没有」+ 该显示哪一个数）与「已超时未取件」的死路判据
+// 都收在 `utils/` 里 —— 等待页要问同一件事，金额收口（#86）也要复用同一份实现。
+//
+// ⚠️ `13.23` 对已超时未取件的单只有两种 `3002`：应收未定价（超时置位时费率未配置）
+// 与存在保管记录（物品已离柜）。两者都没有自助出口，重试必然再失败，所以死路态
+// 既不给「状态已变化」那句（它暗示刷新一下就能继续），也不给重试按钮。
 
 /** 顶行三段之间的分隔符 —— 标点不是文案，且详情页的格口行已使用同一形态。 */
 const LOCATION_SEPARATOR = ' · '
@@ -176,17 +161,17 @@ function isPickupOrder(value: unknown): value is PickupOrder {
 
 /** 把 `order` 属性落成空闲态渲染模型；同时清掉上一次弹层的成功 / 失败残留。 */
 function idleViewOf(order: PickupOrder): Partial<PickupSheetData> {
-  const showAmount = order.estimatedAmount !== null
+  const amount = amountViewOf(order)
 
   return {
     visible: true,
     phase: 'idle',
     locationLine: locationLineOf(order),
-    showAmount,
-    amountLabel: isPricedOrder(order)
+    showAmount: amount.amount !== null,
+    amountLabel: amount.priced
       ? PICKUP_SHEET_COPY.receivableLabel
       : PICKUP_SHEET_COPY.referenceLabel,
-    amountValue: order.estimatedAmount === null ? '' : formatMoney(order.estimatedAmount),
+    amountValue: amount.amount === null ? '' : formatMoney(amount.amount),
     note: PICKUP_SHEET_COPY.confirmNote,
     actionLabel: PICKUP_SHEET_COPY.pickupAction,
     actionDisabled: false,

@@ -26,6 +26,7 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     payAmount: null,
     estimatedAmount: null,
     pickupCode: null,
+    unpaid: null,
     ...overrides,
   }
 }

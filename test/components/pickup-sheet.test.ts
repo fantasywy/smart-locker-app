@@ -61,6 +61,7 @@ function pickupOrder(overrides: Partial<PickupOrder> = {}): PickupOrder {
     endAt: null,
     payAmount: null,
     estimatedAmount: 1800,
+    unpaid: null,
     siteName: '万达广场店',
     lockerNo: 'WD-01',
     cellNo: 'S03',
@@ -196,20 +197,46 @@ describe('#82 pickup-sheet · 金额口径', () => {
     expect(view(instance).actionLabel).toBe(PICKUP_SHEET_COPY.pickupAction)
   })
 
-  it('⚠️ 已定价（超时单 status=4 / endAt=null）：本次应收 —— 不得再出现「参考」', async () => {
-    const instance = await openSheet(pickupOrder({ status: 4 }))
+  it('⚠️ 已定价（超时单 status=4 / endAt=null）：本次应收取**定格值**（13.8 行的 unpaid），不是还在涨的预估', async () => {
+    // 超时单的 estimatedAmount 按 now 现算、会继续长；定格的那一笔是 unpaid。
+    const instance = await openSheet(
+      pickupOrder({ status: 4, payAmount: 500, estimatedAmount: 2600, unpaid: 1900 }),
+    )
 
     expect(view(instance).showAmount).toBe(true)
     expect(view(instance).amountLabel).toBe(PICKUP_SHEET_COPY.receivableLabel)
     expect(view(instance).amountLabel).not.toBe(PICKUP_SHEET_COPY.referenceLabel)
+    // 1900 = 2400 定格应收 − 500 已付；2600 只是那一刻的现算值，不得上屏。
+    expect(view(instance).amountValue).toBe('¥19.00')
     expect(view(instance).note).toBe(PICKUP_SHEET_COPY.confirmNote)
     expect(view(instance).actionLabel).toBe(PICKUP_SHEET_COPY.pickupAction)
   })
 
-  it('⚠️ 已定价（已付过的正常单 payAmount!=null）：同样说「本次应收」，不退回参考金额', async () => {
-    const instance = await openSheet(pickupOrder({ payAmount: 1800 }))
+  it('⚠️ 超时单的未收为 0（旧客端已通过 13.11 付清）：不画金额位，只留「开门取件」', async () => {
+    const instance = await openSheet(pickupOrder({ status: 4, payAmount: 1800, unpaid: 0 }))
 
+    expect(view(instance).showAmount).toBe(false)
+    expect(view(instance).amountValue).toBe('')
+    expect(view(instance).note).toBe(PICKUP_SHEET_COPY.confirmNote)
+    expect(view(instance).actionLabel).toBe(PICKUP_SHEET_COPY.pickupAction)
+  })
+
+  it('⚠️ 超时单应收未定价（unpaid 为 null）：不画金额位 —— 未知 ≠ 零', async () => {
+    const instance = await openSheet(pickupOrder({ status: 4, unpaid: null }))
+
+    expect(view(instance).showAmount).toBe(false)
+    expect(view(instance).amountValue).toBe('')
+  })
+
+  it('⚠️ 已定价（已付过的正常单 payAmount!=null）：同样说「本次应收」，不退回参考金额', async () => {
+    // 正常单支付成功即定格，13.9 之后回读的就是定格值（不再随时间增长）。
+    const instance = await openSheet(
+      pickupOrder({ payAmount: 1800, estimatedAmount: 1800, unpaid: 0 }),
+    )
+
+    expect(view(instance).showAmount).toBe(true)
     expect(view(instance).amountLabel).toBe(PICKUP_SHEET_COPY.receivableLabel)
+    expect(view(instance).amountValue).toBe('¥18.00')
     expect(view(instance).note).toBe(PICKUP_SHEET_COPY.confirmNote)
   })
 

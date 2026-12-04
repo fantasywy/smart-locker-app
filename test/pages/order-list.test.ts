@@ -64,6 +64,7 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     status: 2,
     payAmount: null,
     estimatedAmount: null,
+    unpaid: null,
     pickupCode: null,
     ...overrides,
   }
@@ -526,7 +527,7 @@ describe('#66 订单列表 · 卡片接线', () => {
     expect(listWxml()).toContain('<pickup-sheet')
   })
 
-  it('⚠️ 已超时主行动也打开同一个取件层', async () => {
+  it('⚠️ 已超时主行动也打开同一个取件层，并把行上的定格未收（unpaid）交给取件层', async () => {
     const { page } = await enter([
       listBody([], 0),
       listBody(
@@ -536,7 +537,8 @@ describe('#66 订单列表 · 卡片接线', () => {
             status: 4,
             startAt: '2025-04-01T09:00:00+08:00',
             endAt: null,
-            estimatedAmount: 2400,
+            estimatedAmount: 2600,
+            unpaid: 2400,
             pickupCode: '385214',
           }),
         ],
@@ -546,7 +548,8 @@ describe('#66 订单列表 · 卡片接线', () => {
     ])
 
     ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 2 } })
-    expect(page.data.pickupOrder).toMatchObject({ id: 2, status: 4 })
+    // 2600 是那一刻的现算预估，2400 才是行上定格的未收 —— 取件层要后者。
+    expect(page.data.pickupOrder).toMatchObject({ id: 2, status: 4, unpaid: 2400 })
   })
 
   it('⚠️ 取件成功后从列表进等待页（navigateTo，mode=pickup）；dismiss 清空', async () => {

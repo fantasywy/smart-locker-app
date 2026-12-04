@@ -132,6 +132,18 @@ export function canPickupOrder(order: OrderStatusFields): boolean {
 }
 
 /**
+ * **已超时、还没取走** —— `status == 4` 且 `endAt` 为空。
+ *
+ * 两个消费者问的是同一件事：
+ *   • `13.23` 取件的死路判据 —— 这类单的 `3002` 只有「应收未定价」与「物品已离柜」两种，
+ *     都没有自助出口（见 `components/pickup-sheet`、`pages/waiting`）；
+ *   • 金额口径 —— 这类单的应收在超时置位那一刻已定格（见 `utils/order-pricing.ts`）。
+ */
+export function isTimeoutAwaitingPickup(order: OrderStatusFields): boolean {
+  return order.status === 4 && order.endAt === null
+}
+
+/**
  * **`13.9` 回显是否已经终局** —— 取件层网络核对时的唯一判据。
  *
  * ⚠️ 它与 `isEndedOrder` **不是**同一条谓词，别合并：

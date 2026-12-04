@@ -345,6 +345,8 @@ function pickupOrderOf(detail: OrderDetailResponse): PickupOrder {
     endAt: order.endAt,
     payAmount: order.payAmount,
     estimatedAmount: order.estimatedAmount,
+    // 未闭合超时单上它就是定格应收（确认层拿它说「本次应收」）。
+    unpaid: order.unpaid,
     siteName: detail.locker.siteName,
     lockerNo: detail.locker.lockerNo,
     cellNo: detail.locker.cellNo,

@@ -934,6 +934,7 @@ describe('#64 订单详情 · 主行动', () => {
         startAt: '2025-04-01T09:00:00+08:00',
         payAmount: 500,
         estimatedAmount: 1800,
+        unpaid: 1300,
         pickupCode: '385214',
       }),
     ])
@@ -943,7 +944,8 @@ describe('#64 订单详情 · 主行动', () => {
     expect(viewOf(page).primaryAction).toBe('pickup')
 
     ;(page.onPrimaryAction as () => void)()
-    expect(viewOf(page).pickupOrder).toMatchObject({ status: 4, payAmount: 500 })
+    // 超时单的「本次应收」要的是 13.9 行上定格的未收（1300），不是还在涨的参考值。
+    expect(viewOf(page).pickupOrder).toMatchObject({ status: 4, payAmount: 500, unpaid: 1300 })
   })
 
   it('⚠️ 取件层 success → 详情页 redirectTo 等待页（mode=pickup），不是 navigateTo', async () => {
