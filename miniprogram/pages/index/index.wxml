@@ -121,6 +121,31 @@
     </view>
 
     <!--
+      待付提示条（#83）—— **有欠费才存在**（ADR-0004 §5）。
+
+      ⚠️ 没有欠费时整条不存在：一条没有内容的提醒会在第三次被无视，
+         然后连有债务的那一次也一起被无视。
+      ⚠️ 点击**只指路**：`switchTab` 到订单 tab，并由页面先写一次性的分组意图
+         （tab 页之间不能带参数）。落点是订单列表的待付组。
+    -->
+    <view
+      wx:if="{{ showArrearsHint }}"
+      class="home__arrears"
+      bindtap="onArrears"
+      hover-class="home__arrears_active"
+      hover-start-time="0"
+      hover-stay-time="0"
+      aria-role="button"
+      aria-label="{{ arrearsHint }}"
+    >
+      <view class="home__arrears-mark">
+        <icon name="order.amount" tone="primary" size="{{20}}" />
+      </view>
+      <view class="home__arrears-label">{{ arrearsHint }}</view>
+      <icon name="nav.disclosure" tone="weak" size="{{16}}" />
+    </view>
+
+    <!--
       附近入口条 —— 56px 白底行，只指路。
       ⚠️ 无距离 / 无余位 / 无任何动态数据；点击 switchTab 到附近 tab。
     -->
