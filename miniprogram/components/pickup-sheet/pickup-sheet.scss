@@ -1,4 +1,4 @@
-// 支付取件确认层样式 —— 全部走设计 token 与 mixin，零裸 hex。
+// 取件确认层样式 —— 全部走设计 token 与 mixin，零裸 hex。
 //
 // ⚠️ 单位：布局几何用 rpx；字号 / 1px 边框 / 圆角用 px。
 // ⚠️ 不写 transition / animation / @keyframes / opacity —— 弹层的出现与消失由
@@ -105,6 +105,14 @@
   justify-content: center;
   gap: v.$spacing-sm;
   margin-top: v.$spacing-md;
+}
+
+.pickup-sheet__success-note {
+  color: v.$color-text-main;
+  font-size: v.$font-size-heading;
+  line-height: v.$line-height-heading;
+  font-weight: v.$font-weight-semibold;
+  text-align: center;
 }
 
 .pickup-sheet__success-hint {

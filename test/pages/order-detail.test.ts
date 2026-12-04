@@ -900,7 +900,7 @@ describe('#64 订单详情 · 主行动', () => {
     expect(wx.navigateTo).not.toHaveBeenCalled()
   })
 
-  it('⚠️ 已存入：底栏「取件开门」打开共享取件层，页面不自己跳转', async () => {
+  it('⚠️ 已存入：底栏「开门取件」打开共享取件层，页面不自己跳转', async () => {
     const { wx, page } = await enter({ id: String(ORDER_ID) }, [storedBody()])
 
     expect(viewOf(page).canPickup).toBe(true)
@@ -927,7 +927,7 @@ describe('#64 订单详情 · 主行动', () => {
     expect(wx.navigateTo).not.toHaveBeenCalled()
   })
 
-  it('⚠️ 已超时未取件：底栏「补缴并开门」，仍打开同一个取件层', async () => {
+  it('⚠️ 已超时未取件：底栏同样是「开门取件」（取件不再补缴），仍打开同一个取件层', async () => {
     const { page } = await enter({ id: String(ORDER_ID) }, [
       detailBody({
         status: 4,
@@ -939,7 +939,7 @@ describe('#64 订单详情 · 主行动', () => {
     ])
 
     expect(viewOf(page).canPickup).toBe(true)
-    expect(viewOf(page).primaryActionLabel).toBe(PICKUP_SHEET_COPY.topUpAction)
+    expect(viewOf(page).primaryActionLabel).toBe(PICKUP_SHEET_COPY.pickupAction)
     expect(viewOf(page).primaryAction).toBe('pickup')
 
     ;(page.onPrimaryAction as () => void)()

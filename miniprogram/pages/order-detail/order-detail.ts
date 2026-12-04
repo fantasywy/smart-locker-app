@@ -310,16 +310,15 @@ function actionsOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
   const canCancel = order.status === 2 && order.startAt === null
   const isHistory = isEndedOrder(order)
 
-  // 取件入口只按「超时单 → 补缴 / 普通单 → 取件」分两档；两者打开同一个弹层。
+  // 取件只有一个动作：打开同一个弹层。取件不再补缴、不再当场付钱，
+  // 所以「超时单 / 普通单」那一档分叉连同它的按钮词一起没了（#82）。
   const primaryAction: OrderDetailPageData['primaryAction'] = canPickup
     ? 'pickup'
     : canCancel
       ? 'waiting'
       : ''
   const primaryActionLabel = canPickup
-    ? order.status === 4
-      ? PICKUP_SHEET_COPY.topUpAction
-      : PICKUP_SHEET_COPY.pickupAction
+    ? PICKUP_SHEET_COPY.pickupAction
     : canCancel
       ? ORDER_COPY.continueWaiting
       : ''
@@ -435,8 +434,8 @@ function continueWaiting(page: OrderDetailPageInstance): void {
 /**
  * 已存入 / 已超时 —— 打开共享取件层。
  *
- * ⚠️ 页面只把 `PickupOrder` 塞进 `data`，弹层自己负责 `13.11` 与支付状态机。
- * 这里不画金额、不调支付接口、不判断「付没付过」。
+ * ⚠️ 页面只把 `PickupOrder` 塞进 `data`，弹层自己负责 `13.23` 与取件状态机。
+ * 这里不画金额、不调取件接口、不判断「付没付过」。
  */
 function openPickup(page: OrderDetailPageInstance): void {
   const runtime = runtimeOf(page)
@@ -445,10 +444,11 @@ function openPickup(page: OrderDetailPageInstance): void {
 }
 
 /**
- * 取件层支付成功 —— 宿主的去向：详情入口 `redirectTo` 等待页（`mode=pickup`）。
+ * 取件层取件成功 —— 宿主的去向：详情入口 `redirectTo` 等待页（`mode=pickup`）。
  *
- * ⚠️ 不在详情页停留、不 toast「支付成功」：成功文案已在弹层里逐字呈现，
- * 用户点「知道了」之后应当直接看到「已发出开门指令」的等待页。
+ * ⚠️ 不在详情页停留、不再 toast 一个成功态：取件文案已在弹层里逐字呈现
+ * （「请取走物品并关门」+「本次 ¥X 已计入待付」），用户点「知道了」之后
+ * 应当直接看到「已发出开门指令」的等待页。
  */
 function pickupSuccess(page: OrderDetailPageInstance): void {
   const runtime = runtimeOf(page)
