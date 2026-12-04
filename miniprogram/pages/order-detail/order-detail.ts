@@ -376,6 +376,57 @@ function paymentsOf(detail: OrderDetailResponse): PaymentRow[] {
   }))
 }
 
+/**
+ * 主行动的种类 → 那个词。**一张表**：`kind` 决定去向，`label` 是它唯一对应的说法。
+ *
+ * ⚠️ 从前这两件事各写一遍 `canPickup ? … : canCancel ? … : isArrears ? …` 级联，
+ * 改一处漏一处就会让「按钮说什么」与「点下去去哪」分叉（写着结清、点下去开柜门）。
+ */
+const PRIMARY_ACTIONS = {
+  pickup: PICKUP_SHEET_COPY.pickupAction,
+  waiting: ORDER_COPY.continueWaiting,
+  settle: SETTLE_COPY.action,
+} as const
+
+type PrimaryActionKind = keyof typeof PRIMARY_ACTIONS
+
+/** 参与主行动派生的四个判定 —— 每个都由自己的唯一实现在我这边算好再传进来。 */
+interface PrimaryActionFlags {
+  /** 取件入口（与共享取件层同一条谓词）。 */
+  canPickup: boolean
+  /** 待存入：可取消（本页独有的出口）。 */
+  canCancel: boolean
+  /** 已交付 ∧ 未收 > 0：结清。 */
+  isArrears: boolean
+  /** 取件死路：**没有任何出口**（级联第一支直接落空）。 */
+  blocked: boolean
+}
+
+/**
+ * 唯一的派生顺序 —— 取件排第一，因为物还在柜里时拿回东西最要紧。
+ *
+ * 三个出口本该互斥（取件要 `endAt` 空、结清要 `endAt` 有值、取消要还没存入）；
+ * 万一同时为真，这张表的顺序就是仲裁，不再有第二处 `?:`。
+ */
+const PRIMARY_ACTION_ORDER: readonly {
+  kind: PrimaryActionKind
+  when: (flags: PrimaryActionFlags) => boolean
+}[] = [
+  { kind: 'pickup', when: (flags) => flags.canPickup },
+  { kind: 'waiting', when: (flags) => flags.canCancel },
+  { kind: 'settle', when: (flags) => flags.isArrears },
+]
+
+/** 主行动的一次派生 —— `kind` 与 `label` 一起给出（同源，不可能各说各话）。 */
+function primaryActionOf(flags: PrimaryActionFlags): {
+  kind: PrimaryActionKind | ''
+  label: string
+} {
+  if (flags.blocked) return { kind: '', label: '' }
+  const match = PRIMARY_ACTION_ORDER.find((entry) => entry.when(flags))
+  return match === undefined ? { kind: '', label: '' } : { kind: match.kind, label: PRIMARY_ACTIONS[match.kind] }
+}
+
 /** 主行动 / 取消 / 历史单出口 —— 每个判定只算一次，避免「按钮文案」与「点击去向」分叉。 */
 function actionsOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
   // ⚠️ 四个判定各有唯一实现：取件入口与共享取件层同一条（`canPickupOrder`），
@@ -390,26 +441,12 @@ function actionsOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
   // ⇒ 底栏**不给行动位**，只说那一句人工处理（判词在 `utils/order-pricing.ts`）。
   const manualPickup = requiresManualHandling(order)
 
-  // 三个出口互斥：取件要 `endAt` 为空，结清要 `endAt` 有值，取消要还没存入。
-  // 顺序只影响「万一同真」时谁赢 —— 取件排第一，因为物还在柜里时拿回东西最要紧。
-  const primaryAction: OrderDetailPageData['primaryAction'] = manualPickup
-    ? ''
-    : canPickup
-      ? 'pickup'
-      : canCancel
-        ? 'waiting'
-        : isArrears
-          ? 'settle'
-          : ''
-  const primaryActionLabel = manualPickup
-    ? ''
-    : canPickup
-      ? PICKUP_SHEET_COPY.pickupAction
-      : canCancel
-        ? ORDER_COPY.continueWaiting
-        : isArrears
-          ? SETTLE_COPY.action
-          : ''
+  const { kind: primaryAction, label: primaryActionLabel } = primaryActionOf({
+    canPickup,
+    canCancel,
+    isArrears,
+    blocked: manualPickup,
+  })
 
   return {
     canPickup,

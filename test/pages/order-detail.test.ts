@@ -1140,6 +1140,37 @@ describe('#64 订单详情 · 主行动', () => {
     expect(viewOf(page).pickupOrder).toMatchObject({ status: 4, payAmount: 500, unpaid: 1300 })
   })
 
+  it('⚠️ 三个出口的 kind 与 label 同源（一张表派生，B5）', async () => {
+    // 从前「按钮说什么」与「点下去去哪」各写一遍 `canPickup ? … : …` 级联 ——
+    // 改一处漏一处，就会出现「写着结清、点下去开柜门」。
+    const cases = [
+      {
+        body: detailBody({ status: 2, startAt: null }),
+        kind: 'waiting',
+        label: ORDER_COPY.continueWaiting,
+      },
+      {
+        body: storedBody(),
+        kind: 'pickup',
+        label: PICKUP_SHEET_COPY.pickupAction,
+      },
+      {
+        body: arrearsBody(),
+        kind: 'settle',
+        label: SETTLE_COPY.action,
+      },
+    ] as const
+
+    for (const item of cases) {
+      const { page } = await enter({ id: String(ORDER_ID) }, [item.body])
+      const view = viewOf(page)
+      expect(view.primaryAction, `kind 应为 ${item.kind}`).toBe(item.kind)
+      expect(view.primaryActionLabel, `label 应来自同一张表`).toBe(item.label)
+      expect(view.showPrimaryAction).toBe(true)
+      expect(view.showActionHint).toBe(false)
+    }
+  })
+
   it('⚠️ 未定价的超时单（应收定不下来）：底栏**不给取件行动位**，只说「需人工处理」', async () => {
     // A1：这类单的 `/pickup` 恒 `3002`（应收未定价），再点一次必然再失败。
     // 底栏保留（它仍是这一屏的出口），但按钮整个不渲染，只留那一句人工处理。
