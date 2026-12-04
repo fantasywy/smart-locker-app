@@ -25,6 +25,7 @@ import type {
   OrderSummary,
   PayOrderResponse,
   PickupOrderResponse,
+  SettleOrderResponse,
 } from '../types/orders'
 import type { RequestResult } from '../request/types'
 import type { PageOf } from '../utils/pagination'
@@ -149,6 +150,28 @@ export function payOrder(orderId: number): Promise<RequestResult<PayOrderRespons
  */
 export function pickupOrder(orderId: number): Promise<RequestResult<PickupOrderResponse>> {
   return request<PickupOrderResponse>(`${orderPath(orderId)}/pickup`, {
+    method: 'POST',
+  })
+}
+
+/**
+ * `13.24` 结清 —— 收齐一张**已交付**订单的未收，`POST .../settle`。
+ *
+ * @param orderId 订单 ID
+ * @returns 成功时支付回执（`AppPayVO` 同形）；失败时统一异常对象
+ *
+ * ⚠️ **一次一笔、一次收足**：本端点没有「结一部分」的入参，也没有请求体
+ * （金额永远服务端算）。批量结清没有端点 —— 它会把「3 笔成功、第 4 笔失败」
+ * 的部分成功态变成 C 端要解释的东西（ADR-0004 §7）。
+ *
+ * ⚠️ **结清不开门**：物已经在用户手上，响应里 `openCommandIssued` 恒 `false`。
+ * 本端点与取件链路（`/pickup`）没有任何关系，别在同一个动作里混着调。
+ *
+ * ⚠️ **幂等的是资金，不是响应**：重复提交返回 `3002`「已结清，无待付金额」，
+ * 钱不会多扣 —— 归因在页面（按成功处理），本模块只搬运异常。
+ */
+export function settleOrder(orderId: number): Promise<RequestResult<SettleOrderResponse>> {
+  return request<SettleOrderResponse>(`${orderPath(orderId)}/settle`, {
     method: 'POST',
   })
 }

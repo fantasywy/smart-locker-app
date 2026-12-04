@@ -43,6 +43,7 @@ import {
   SCORE_LOGS_COPY,
   NEARBY_COPY,
   ARREARS_COPY,
+  SETTLE_COPY,
 } from '../../miniprogram/startup/copy'
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -179,6 +180,10 @@ const USER_VISIBLE_COPY_LITERALS: readonly string[] = [
   // 与「还有更多待付订单」都是用户可见的字；漏加一次，订单列表或首页的
   // 待付提示条里写字面量就会一路绿灯。
   ...flattenCopy(ARREARS_COPY),
+  // ⚠️ `SETTLE_COPY` —— `#84` 新增的导出。「结清」与「已结清」是待付组行内与
+  // 详情底栏共用的两个词；漏加一次，两个页面里写字面量就会一路绿灯
+  // （而这两个词恰好是协议判据的锚点，更不该长出第二个家）。
+  ...flattenCopy(SETTLE_COPY),
   // ⚠️ `RESERVATION_STATUS_LABELS` / `RESERVATION_LIST_COPY` / `RESERVATION_CREATE_COPY`
   // —— `#70` 新增的导出。五个预约状态标签、两个二次确认、爽约 / 失效归因与
   // 创建页的分组标题 / 校验句全部是用户可见的字；漏加一次，预约两页里写字面量

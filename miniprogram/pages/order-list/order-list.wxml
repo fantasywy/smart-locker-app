@@ -64,12 +64,19 @@
         -->
         <view wx:if="{{ showArrearsSummary }}" class="order-list__summary">{{ arrearsSummaryText }}</view>
         <view class="order-list__cards">
+          <!--
+            待付行：主行动位是「结清」（#84）。词由本页给（`settleActionLabel`）——
+            卡片不从 `status` 推断，它拿不到「这行在待付组」那个派生判定。
+            ⚠️ 这里没有「取件」：物已交付，`/pickup` 只会返 3002。
+          -->
           <order-card
             wx:for="{{ arrearsOrders }}"
             wx:key="id"
             order="{{ item }}"
             variant="arrears"
+            primary-action="{{ settleActionLabel }}"
             bind:tap="onCardTap"
+            bind:action="onCardAction"
           />
         </view>
         <button

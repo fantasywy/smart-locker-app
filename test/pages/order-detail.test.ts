@@ -1,4 +1,4 @@
-// **订单详情页** 的验收 —— ticket #64 / spec #57 §7 + §14。
+// **订单详情页** 的验收 —— ticket #64 / spec #57 §7 + §14，ticket #84 起待付单底栏可结清。
 //
 // ## 这个文件挡的是什么
 //
@@ -21,6 +21,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installWxStub, jsonResponse } from '../helpers/wx'
+import { networkFailure } from '../helpers/wx'
 import { requestsTo, respondInOrder, sentRequests } from '../helpers/http'
 import { BASE_URL } from '../../miniprogram/request/config'
 import {
@@ -33,6 +34,7 @@ import {
   PICKUP_SHEET_COPY,
   RETRY_LABEL,
   SCAN_COPY,
+  SETTLE_COPY,
 } from '../../miniprogram/startup/copy'
 import { LOCKER_PATH, WAITING_PATH } from '../../miniprogram/utils/routes'
 import type { InstalledWxStub } from '../helpers/wx'
@@ -60,6 +62,7 @@ const detailWxml = (): string =>
 const ORDER_ID = 1001
 const DETAIL_URL = `${BASE_URL}/api/app/v1/orders/${ORDER_ID}`
 const CANCEL_URL = `${DETAIL_URL}/cancel`
+const SETTLE_URL = `${DETAIL_URL}/settle`
 
 /** 一份契约形状的 `13.9` 响应体 —— 默认是「存入等待」（status=2 / startAt=null）。 */
 function detailBody(
@@ -136,6 +139,50 @@ function completedBody(overrides: Record<string, unknown> = {}): Record<string, 
     estimatedAmount: null,
     ...overrides,
   })
+}
+
+/**
+ * 一张**待付**单的 `13.9` —— 已交付（`endAt` 有值）、未收 > 0。
+ *
+ * `paid === false` 是欠费读模型（后端 `paid = unpaid == null ? null : unpaid == 0`）；
+ * 详情页拿它判「这一单还能不能结清」，读它的只有 `utils/order-amounts.ts`。
+ */
+function arrearsBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return detailBody({
+    status: 3,
+    startAt: '2025-04-01T09:00:00+08:00',
+    endAt: '2025-04-01T10:30:00+08:00',
+    payAmount: null,
+    estimatedAmount: null,
+    unpaid: 3600,
+    paid: false,
+    ...overrides,
+  })
+}
+
+/** 结清之后的同一张单 —— 未收归零，于是底栏不再有「结清」。 */
+function settledBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return arrearsBody({ payAmount: 3600, unpaid: 0, paid: true, ...overrides })
+}
+
+/**
+ * `13.24` 结清成功 —— 与 `13.11` 同形的支付回执（`AppPayVO`），`openCommandIssued` 恒 `false`。
+ */
+function settleBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    code: 0,
+    message: 'ok',
+    data: {
+      payNo: 'P-1',
+      payAmount: 3600,
+      channel: 1,
+      paidAt: '2025-04-01T10:40:00+08:00',
+      orderStatus: 3,
+      paid: true,
+      openCommandIssued: false,
+      ...overrides,
+    },
+  }
 }
 
 function businessError(code: number): Record<string, unknown> {
@@ -1057,6 +1104,87 @@ describe('#64 订单详情 · 主行动', () => {
     })
     ;(page.onScanEntry as () => void)()
     expect(mocks.showToast).toHaveBeenCalledWith(SCAN_COPY.scanFailed)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #84 结清一笔
+// ---------------------------------------------------------------------------
+
+describe('#84 订单详情 · 待付单底栏结清', () => {
+  it('⚠️ 待付单：底栏主按钮变成「结清」→ POST /orders/:id/settle；成功：一句「已结清」+ 重拉 13.9，按钮随之消失', async () => {
+    const { wx, page } = await enter({ id: String(ORDER_ID) }, [
+      arrearsBody(),
+      settleBody(),
+      settledBody(),
+    ])
+
+    expect(viewOf(page).showActionBar).toBe(true)
+    expect(viewOf(page).primaryAction).toBe('settle')
+    expect(viewOf(page).primaryActionLabel).toBe(SETTLE_COPY.action)
+    // 待付单不该再有取件入口（物已交付）与取消入口（不是待存入）。
+    expect(viewOf(page).canPickup).toBe(false)
+    expect(viewOf(page).showCancel).toBe(false)
+
+    ;(page.onPrimaryAction as () => void)()
+    await settle()
+
+    const posts = requestsTo(sentRequests(wx.request), SETTLE_URL)
+    expect(posts).toHaveLength(1)
+    expect(posts[0]?.method).toBe('POST')
+    expect(posts[0]?.data).toBeUndefined()
+    expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.success)
+
+    // 原地刷新（重拉 13.9），不导航：那一单已经结清，底栏整条消失。
+    expect(detailRequests(wx)).toHaveLength(2)
+    expect(viewOf(page).showActionBar).toBe(false)
+    expect(viewOf(page).primaryAction).toBe('')
+
+    // 结清**不开门**：不跳等待页、不打开取件层、没有取件请求。
+    expect(wx.redirectTo).not.toHaveBeenCalled()
+    expect(wx.navigateTo).not.toHaveBeenCalled()
+    expect(wx.switchTab).not.toHaveBeenCalled()
+    expect(viewOf(page).pickupOrder).toBeNull()
+    expect(sentRequests(wx.request).some((r) => r.url.includes('/pickup'))).toBe(false)
+  })
+
+  it('⚠️ 重复提交：3002「已结清，无待付金额」按**成功**处理 —— 不弹错误、不重试', async () => {
+    const { wx, page } = await enter({ id: String(ORDER_ID) }, [
+      arrearsBody(),
+      { code: 3002, message: '已结清，无待付金额', data: null },
+      settledBody(),
+    ])
+
+    ;(page.onPrimaryAction as () => void)()
+    await settle()
+
+    expect(mocks.showToast).toHaveBeenCalledTimes(1)
+    expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.success)
+    expect(mocks.alert).not.toHaveBeenCalled()
+    expect(requestsTo(sentRequests(wx.request), SETTLE_URL)).toHaveLength(1)
+    // 该刷的还是要刷：底栏随之消失。
+    expect(viewOf(page).showActionBar).toBe(false)
+  })
+
+  it('⚠️ 其它 3002 与网络失败都按失败归因：一句提示、不刷新、不导航、不自动重试', async () => {
+    const rejected = await enter({ id: String(ORDER_ID) }, [
+      arrearsBody(),
+      { code: 3002, message: '订单尚未闭合', data: null },
+    ])
+    ;(rejected.page.onPrimaryAction as () => void)()
+    await settle()
+    expect(mocks.showToast).toHaveBeenCalledWith('订单尚未闭合')
+    expect(detailRequests(rejected.wx)).toHaveLength(1)
+    expect(rejected.page.data.showActionBar).toBe(true)
+
+    mocks.showToast.mockReset()
+    const offline = await enter({ id: String(ORDER_ID) }, [arrearsBody(), networkFailure()])
+    ;(offline.page.onPrimaryAction as () => void)()
+    await settle()
+    expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.failed)
+    expect(requestsTo(sentRequests(offline.wx.request), SETTLE_URL)).toHaveLength(1)
+    expect(detailRequests(offline.wx)).toHaveLength(1)
+    expect(offline.wx.redirectTo).not.toHaveBeenCalled()
   })
 })
 

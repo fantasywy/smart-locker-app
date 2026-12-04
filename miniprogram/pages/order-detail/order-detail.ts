@@ -18,13 +18,18 @@
 // 3. **每次 `onShow` 静默刷新**：从等待页 / 支付层回来后必须看到最新状态。
 //    首屏用骨架屏，后续刷新**不切回骨架**（否则每次回前台整页闪一下）。
 //
-// ## 主行动：待存入 → 等待页；已存入 / 已超时 → 共享取件层
+// ## 主行动：待存入 → 等待页；已存入 / 已超时 → 共享取件层；待付 → 结清
 //
 // 待存入 → `redirectTo` 等待页（`mode=drop`）。
 // 已存入 / 已超时（`canPickup`）→ 打开共享的 `pickup-sheet`（#65）：
-//   • 本页**不画支付界面**，也不自己调 `13.11`；支付取件请求与状态机都在组件里；
+//   • 本页**不画支付界面**，也不自己调 `13.11`；取件请求与状态机都在组件里；
 //   • 组件成功后发 `success`，本页才 `redirectTo` 等待页（`mode=pickup`）——
 //     成功后的去向由宿主决定（列表入口将来用 `navigateTo`，组件不知道这件事）。
+// 待付（`isArrearsOrder`，已交付 ∧ 未收 > 0，#84）→ 底栏主按钮变成「结清」：
+//   • 走 `13.24`，**不开门、不跳等待页**（物已在用户手上）；
+//   • 成功后原地重拉 `13.9`，底栏那条行动随之消失。
+//   ⚠️ 这一支判的是**欠费读模型**（`utils/order-amounts.ts`），不是状态码 ——
+//   待付是派生视图，`status 3` 与 `4` 都可能是待付单，也都可以不是。
 //
 // ## 取消只在本页出现
 //
@@ -41,10 +46,13 @@ import {
   ORDER_LIST_PATH,
   PAGE_TITLES,
   PICKUP_SHEET_COPY,
+  SETTLE_COPY,
 } from '../../startup/copy'
 import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatFullTime, formatOrderTime } from '../../utils/datetime'
 import { formatMoney } from '../../utils/money'
+import { isArrearsOrder } from '../../utils/order-amounts'
+import { settleOneOrder } from '../../utils/order-settle'
 import { canPickupOrder, isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
 import { WAITING_PATH } from '../../utils/routes'
 import { scanToLocker } from '../../utils/scan-locker'
@@ -130,8 +138,11 @@ interface OrderDetailPageData {
 
   /** 主行动 / 取消 / 历史单扫码出口。 */
   showActionBar: boolean
-  /** 主行动的种类 —— 决定点击后是去等待页还是打开取件层（不靠按钮文案判分支）。 */
-  primaryAction: 'waiting' | 'pickup' | ''
+  /**
+   * 主行动的种类 —— 决定点击后是去等待页、打开取件层，还是结清这一笔
+   * （不靠按钮文案判分支：文案会改，去向不能跟着改）。
+   */
+  primaryAction: 'waiting' | 'pickup' | 'settle' | ''
   primaryActionLabel: string
   showCancel: boolean
   cancelActionLabel: string
@@ -304,28 +315,35 @@ function paymentsOf(detail: OrderDetailResponse): PaymentRow[] {
 
 /** 主行动 / 取消 / 历史单出口 —— 每个判定只算一次，避免「按钮文案」与「点击去向」分叉。 */
 function actionsOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
-  // ⚠️ 三个判定都来自 `utils/order-status.ts` 的唯一实现：取件入口与共享取件层同一条，
-  // 「历史单」就是「不在进行中」（`isActiveOrder` 的补集），本页不再抄状态码。
+  // ⚠️ 四个判定各有唯一实现：取件入口与共享取件层同一条（`canPickupOrder`），
+  // 「历史单」就是「不在进行中」（`isActiveOrder` 的补集），待付看欠费读模型
+  // （`isArrearsOrder`）—— 本页不再抄状态码，也不自己拼 `unpaid > 0`。
   const canPickup = canPickupOrder(order)
   const canCancel = order.status === 2 && order.startAt === null
   const isHistory = isEndedOrder(order)
+  // 待付 = 已交付 ∧ 未收 > 0：结清是**欠费**的出口，不是生命周期的下一格。
+  const isArrears = isArrearsOrder(order)
 
-  // 取件只有一个动作：打开同一个弹层。取件不再补缴、不再当场付钱，
-  // 所以「超时单 / 普通单」那一档分叉连同它的按钮词一起没了（#82）。
+  // 三个出口互斥：取件要 `endAt` 为空，结清要 `endAt` 有值，取消要还没存入。
+  // 顺序只影响「万一同真」时谁赢 —— 取件排第一，因为物还在柜里时拿回东西最要紧。
   const primaryAction: OrderDetailPageData['primaryAction'] = canPickup
     ? 'pickup'
     : canCancel
       ? 'waiting'
-      : ''
+      : isArrears
+        ? 'settle'
+        : ''
   const primaryActionLabel = canPickup
     ? PICKUP_SHEET_COPY.pickupAction
     : canCancel
       ? ORDER_COPY.continueWaiting
-      : ''
+      : isArrears
+        ? SETTLE_COPY.action
+        : ''
 
   return {
     canPickup,
-    showActionBar: canPickup || canCancel,
+    showActionBar: canPickup || canCancel || isArrears,
     primaryAction,
     primaryActionLabel,
     showCancel: canCancel,
@@ -431,6 +449,21 @@ function continueWaiting(page: OrderDetailPageInstance): void {
   const runtime = runtimeOf(page)
   if (runtime.orderId === null || page.data.primaryAction !== 'waiting') return
   wx.redirectTo({ url: `/${WAITING_PATH}?orderId=${runtime.orderId}&mode=drop` })
+}
+
+/**
+ * 待付单的底栏结清 —— 成功**原地重拉 `13.9`**（底栏那条行动随之消失），不导航。
+ *
+ * ⚠️ 与列表页走的是同一份实现（`utils/order-settle.ts`）：`3002` 里「已结清」那一种
+ * 按成功处理，其余按失败归因 —— 两处入口不许各有一套说法。
+ * ⚠️ 结清**不开门**：这里没有等待页、没有开门指令、不打开取件层。
+ */
+async function settle(page: OrderDetailPageInstance): Promise<void> {
+  const runtime = runtimeOf(page)
+  if (runtime.orderId === null || page.data.primaryAction !== 'settle') return
+  const outcome = await settleOneOrder(runtime.orderId)
+  if (!outcome.settled) return
+  await load(page, 'refresh')
 }
 
 /**
@@ -654,6 +687,10 @@ Component<OrderDetailPageData, Record<string, never>, OrderDetailPageMethods, []
       const page = this as unknown as OrderDetailPageInstance
       if (page.data.primaryAction === 'pickup') {
         openPickup(page)
+        return
+      }
+      if (page.data.primaryAction === 'settle') {
+        void settle(page)
         return
       }
       continueWaiting(page)
