@@ -293,6 +293,35 @@ export interface PayOrderResponse {
 }
 
 /**
+ * `13.23` 取件（取件后付）响应 `data` —— **恰好四个字段**，一个支付回执字段都没有。
+ *
+ * 契约：API设计文档.md §13.23 `POST /api/app/v1/orders/:id/pickup`
+ *
+ * ```json
+ * { "orderStatus": 2, "receivable": 1800, "unpaid": 1800, "openCommandIssued": true }
+ * ```
+ *
+ * ⚠️ **不要按支付回执解析它**：本端点**一分钱都不收**，所以没有 `payNo` / `payAmount` /
+ * `paid` —— 把它们塞进这里的后果是界面以为刚刚发生了一次资金动作。
+ *
+ * ⚠️ `orderStatus` 是**当前**状态，仍可能是 `2`(IN_PROGRESS) / `4`(TIMEOUT)：
+ * 取件成功 ≠ 订单完成，交付由取走后关门那一下（14.4 规则 2）落定。
+ *
+ * ⚠️ `openCommandIssued` 恒 `true` —— 与 `13.11` / `13.22` 同名同义，属**回执字段**：
+ * 页面 / 组件零引用（它们证明不了门开没开）。
+ */
+export interface PickupOrderResponse {
+  /** 取件后的**当前**订单状态（`2` / `4`）—— 本端点不改状态。 */
+  orderStatus: OrderStatus
+  /** 本次应收（分）＝ 服务端定格的那一笔；已定价单回原值，本次定价单为现算值。 */
+  receivable: number | null
+  /** 当前未收（分）＝ `max(0, 应收 − 毛实收 − 核销额)`；取件不收款，正常单等于应收。 */
+  unpaid: number | null
+  /** 是否已下发开门指令 —— **恒 `true`**，页面零引用。 */
+  openCommandIssued: boolean
+}
+
+/**
  * `13.8` 我的订单列表的**一行**。
  *
  * 契约：API设计文档.md §13.8 (:1151-1178)

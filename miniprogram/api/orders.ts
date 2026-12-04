@@ -1,8 +1,8 @@
-// **订单端点**（`13.7` 建单 / `13.9` 详情 / `13.10` 取消 / `13.11` 支付）——
-// 手写 DTO + 请求函数，**只做搬运**。
+// **订单端点**（`13.7` 建单 / `13.9` 详情 / `13.10` 取消 / `13.11` 支付 /
+// `13.23` 取件）—— 手写 DTO + 请求函数，**只做搬运**。
 //
 // 契约：API设计文档.md §13.7 (:1105-1124) / §13.9 (:1178-1197) /
-//       §13.10 (:1200-1204) / §13.11 (:1206-1235)
+//       §13.10 (:1200-1204) / §13.11 (:1206-1235) / §13.23 (:1922-1963)
 //
 // ⚠️ **`api/` 不含业务分支**。「`4004` 该说什么」「`8002` 该说什么」
 // 是文案层的裁决，落在页面；本模块只把异常对象交出去。
@@ -22,6 +22,7 @@ import type {
   OrderStatus,
   OrderSummary,
   PayOrderResponse,
+  PickupOrderResponse,
 } from '../types/orders'
 import type { RequestResult } from '../request/types'
 import type { PageOf } from '../utils/pagination'
@@ -116,6 +117,28 @@ export function cancelOrder(orderId: number): Promise<RequestResult<CancelOrderR
  */
 export function payOrder(orderId: number): Promise<RequestResult<PayOrderResponse>> {
   return request<PayOrderResponse>(`${orderPath(orderId)}/pay`, {
+    method: 'POST',
+  })
+}
+
+/**
+ * `13.23` 取件（取件后付）—— 服务端**当场定格应收 + 下发开门指令**，`POST .../pickup`。
+ *
+ * @param orderId 订单 ID
+ * @returns 成功时四个字段（`orderStatus` / `receivable` / `unpaid` / `openCommandIssued`）
+ *
+ * ⚠️ **本端点一分钱都不收**：不产生支付单、不产生 `INCOME` 流水，所以响应里**没有**
+ * `payNo` / `payAmount` / `paid`。取件成功 ≠ 订单完成（交付由取走后的关门事件落定），
+ * 金额此后进入「待付」，结清走 `13.24`。
+ *
+ * ⚠️ **幂等**：已定价不重定价。重复调用只重发一条开门指令并回显**已定格**的
+ * `receivable` / `unpaid` —— 所以网络没回执时「再点一次」是安全的，金额不会翻倍。
+ *
+ * ⚠️ 失败码归因在页面：`3001` 不存在 / `8003` 非本人 / `3002` 阶段不允许·已离柜·
+ * 超时单应收未定价（死路）/ `6001` 费率未配置。
+ */
+export function pickupOrder(orderId: number): Promise<RequestResult<PickupOrderResponse>> {
+  return request<PickupOrderResponse>(`${orderPath(orderId)}/pickup`, {
     method: 'POST',
   })
 }
