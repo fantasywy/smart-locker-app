@@ -5,7 +5,8 @@
 //   ① 状态摘要：状态标签（与订单列表同一张表）+ 关键时间；
 //   ② 取件码：有值时常驻、不折叠；
 //   ③ 柜机信息：站点名 / 柜机码 / 档位 + `cellNo`；
-//   ④ 费用：未支付只有参考金额 + 一句说明；已支付才画明细；
+//   ④ 费用：金额位同一时刻只有一种说法 —— 参考金额（未定价）/ 本次应收（已定价）/
+//      待付（已交付未结清）/ 实付（结清之后，`TIMEOUT` 单用「已付」）；已支付才画明细；
 //   ⑤ 时间轴：只读 `event` 码，后端 `title` 一律不上屏；
 //   ⑥ 支付记录：`payments.length > 0` 才出现，只写「本次支付」+ 时间。
 //
@@ -13,18 +14,28 @@
 //
 // 1. **不展示订单号 / 支付单号 / 渠道 / 手机号**（spec §14.5）。这些字段在 DTO 里
 //    如实存在，但本页一个都不搬进 `data` —— 少搬一个字段，就少一条上屏的路。
-// 2. **金额四词各归各位**：参考金额永远带「参考」；普通单写「实付」；`TIMEOUT` 单
-//    写「已付」；支付记录写「本次支付」。页面**不写 `/100`**，只调 `formatMoney()`。
+// 2. **金额四词各归各位**：参考金额永远带「参考」；已定价说「本次应收」；已交付
+//    未结清说「待付」；结清之后普通单写「实付」、`TIMEOUT` 单写「已付」；支付记录
+//    写「本次支付」。页面**不写 `/100`**，只调 `formatMoney()`。
 // 3. **每次 `onShow` 静默刷新**：从等待页 / 支付层回来后必须看到最新状态。
 //    首屏用骨架屏，后续刷新**不切回骨架**（否则每次回前台整页闪一下）。
 //
-// ## 主行动：待存入 → 等待页；已存入 / 已超时 → 共享取件层
+// ## 主行动：待存入 → 等待页；已存入 / 已超时 → 共享取件层；待付 → 结清
 //
 // 待存入 → `redirectTo` 等待页（`mode=drop`）。
 // 已存入 / 已超时（`canPickup`）→ 打开共享的 `pickup-sheet`（#65）：
-//   • 本页**不画支付界面**，也不自己调 `13.11`；支付取件请求与状态机都在组件里；
+//   • 本页**不画支付界面**，也不自己调 `13.11`；取件请求与状态机都在组件里；
 //   • 组件成功后发 `success`，本页才 `redirectTo` 等待页（`mode=pickup`）——
 //     成功后的去向由宿主决定（列表入口将来用 `navigateTo`，组件不知道这件事）。
+// 待付（`isArrearsOrder`，已交付 ∧ 未收 > 0，#84）→ 底栏主按钮变成「结清」：
+//   • 走 `13.24`，**不开门、不跳等待页**（物已在用户手上）；
+//   • 成功后原地重拉 `13.9`，底栏那条行动随之消失。
+//   ⚠️ 这一支判的是**欠费读模型**（`utils/order-amounts.ts`），不是状态码 ——
+//   待付是派生视图，`status 3` 与 `4` 都可能是待付单，也都可以不是。
+//
+// **取件死路**（未定价的超时单，`requiresManualHandling`）→ 底栏**不画按钮**：
+// 这类单的 `/pickup` 恒 `3002`（应收未定价，唯一出口是管理端人工闭合），
+// 给它一颗按钮就是给一条永远走不通的路。底栏保留一句「需人工处理，请联系客服」。
 //
 // ## 取消只在本页出现
 //
@@ -41,10 +52,15 @@ import {
   ORDER_LIST_PATH,
   PAGE_TITLES,
   PICKUP_SHEET_COPY,
+  SETTLE_COPY,
 } from '../../startup/copy'
 import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatFullTime, formatOrderTime } from '../../utils/datetime'
 import { formatMoney } from '../../utils/money'
+import { arrearsAmountOf, isArrearsOrder, settledAmountOf } from '../../utils/order-amounts'
+import { CODE_ORDER_STATE_CHANGED } from '../../utils/order-codes'
+import { amountViewOf, isPricedOrder, requiresManualHandling } from '../../utils/order-pricing'
+import { settleOneOrder } from '../../utils/order-settle'
 import { canPickupOrder, isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
 import { WAITING_PATH } from '../../utils/routes'
 import { scanToLocker } from '../../utils/scan-locker'
@@ -60,9 +76,6 @@ const ORDER_NOT_FOUND = 3001
 
 /** `13.9` 非本人订单（契约 §13.9 :1197）。 */
 const ORDER_FORBIDDEN = 8003
-
-/** `13.10` 取消被拒：订单状态已变化 / 开门指令已回执（契约 §13.10 :1204）。 */
-const ORDER_STATE_CHANGED = 3002
 
 /** 页面态 —— 首屏骨架 / 正常 / 不存在 / 页内失败。 */
 type DetailPhase = 'loading' | 'ready' | 'missing' | 'loadFailed'
@@ -116,6 +129,14 @@ interface OrderDetailPageData {
   referenceAmount: string
   showReference: boolean
   referenceNote: string
+  /** 已定价（未闭合超时单）：应收已定格，词是「本次应收」。 */
+  receivableLabel: string
+  receivableAmount: string
+  showReceivable: boolean
+  /** 已交付 ∧ 未收 > 0：金额位只说「待付」。 */
+  unpaidLabel: string
+  unpaidAmount: string
+  showUnpaid: boolean
   paidLabel: string
   paidAmount: string
   showPaid: boolean
@@ -130,9 +151,17 @@ interface OrderDetailPageData {
 
   /** 主行动 / 取消 / 历史单扫码出口。 */
   showActionBar: boolean
-  /** 主行动的种类 —— 决定点击后是去等待页还是打开取件层（不靠按钮文案判分支）。 */
-  primaryAction: 'waiting' | 'pickup' | ''
+  /**
+   * 主行动的种类 —— 决定点击后是去等待页、打开取件层，还是结清这一笔
+   * （不靠按钮文案判分支：文案会改，去向不能跟着改）。
+   */
+  primaryAction: 'waiting' | 'pickup' | 'settle' | ''
+  /** 底栏主按钮是否渲染 —— 取件死路单为 `false`（底栏仍留着，只放一句提示）。 */
+  showPrimaryAction: boolean
   primaryActionLabel: string
+  /** 底栏的人工处理提示 —— 取件死路单的唯一内容（行动位的替代）。 */
+  showActionHint: boolean
+  actionHint: string
   showCancel: boolean
   cancelActionLabel: string
   cancelDisabled: boolean
@@ -216,27 +245,56 @@ function lockerViewOf(detail: OrderDetailResponse): Partial<OrderDetailPageData>
 }
 
 /**
- * ④ 费用 —— spec §7 的费用矩阵，五个分支一个不少。
+ * ④ 费用 —— spec §7 的费用矩阵 + #86 的金额四口径。
  *
- * ⚠️ `payAmount` 是「有没有支付」的唯一事实：未支付时三个明细字段都是 `null`，
- * 此时画明细行等于凭空造账。`TIMEOUT` 单已支付时金额词是「已付」，普通单是「实付」。
+ * 金额位**同一时刻只有一种说法**，顺序就是优先级：
  *
- * ⚠️ **不显示「还需支付」**：补缴差额客户端不自算、也不上屏（spec §14.2）。
+ *   1. 已交付 ∧ 未收 > 0 → **待付**（`unpaid`）—— 它跨 `status 3` / `4`，
+ *      必须排在「已支付」之前：欠费单上写「实付」是句假话，写「参考金额」是拿
+ *      一个不作数的词去指一笔已经确定的债；
+ *   2. 已支付（`payAmount` 有值）→ 明细 + **实付**（`TIMEOUT` 单用「已付」）；
+ *   3. 已定价（未闭合超时单）→ **本次应收**（定格未收 `unpaid`；`estimatedAmount`
+ *      对已超时单仍按 now() 涨，不得拿来当数）；
+ *   4. 其余 → **参考金额**（`estimatedAmount`，永远带「参考」）。
  *
+ * ⚠️ **实收为 0 不画「实付 ¥0.00」**：明细照常，总额那一行不渲染（#86 AC4）。
  * ⚠️ 已取消整块不渲染 —— 取消不产生费用，留一块空表只会让人以为有账没结。
  */
 function feeViewOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
+  // 每个分支都从「全部关掉」开始：金额位只允许一种说法，也避免上一次渲染的
+  // 词与数留在 `data` 里被模板的另一条 `wx:if` 捡到。
+  const cleared: Partial<OrderDetailPageData> = {
+    showFee: true,
+    showFeeDetail: false,
+    feeRows: [],
+    referenceLabel: '',
+    referenceAmount: '',
+    showReference: false,
+    referenceNote: '',
+    receivableLabel: '',
+    receivableAmount: '',
+    showReceivable: false,
+    unpaidLabel: '',
+    unpaidAmount: '',
+    showUnpaid: false,
+    paidLabel: '',
+    paidAmount: '',
+    showPaid: false,
+  }
+
   if (order.status === 7) {
+    return { ...cleared, showFee: false }
+  }
+
+  // 待付：已交付 ∧ 未收 > 0。金额只从 `unpaid` 取（`utils/order-amounts.ts` 判过），
+  // 客户端不拿 `payAmount` 反推。
+  const arrears = arrearsAmountOf(order)
+  if (arrears !== null) {
     return {
-      showFee: false,
-      showFeeDetail: false,
-      feeRows: [],
-      showReference: false,
-      referenceAmount: '',
-      referenceNote: '',
-      showPaid: false,
-      paidLabel: '',
-      paidAmount: '',
+      ...cleared,
+      showUnpaid: true,
+      unpaidLabel: ORDER_COPY.unpaidLabel,
+      unpaidAmount: formatMoney(arrears),
     }
   }
 
@@ -252,32 +310,46 @@ function feeViewOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
     if (order.discount !== null && order.discount > 0) {
       feeRows.push({ label: ORDER_COPY.discountLabel, amount: formatMoney(order.discount) })
     }
+    const settled = settledAmountOf(order)
     return {
-      showFee: true,
+      ...cleared,
       showFeeDetail: true,
       feeRows,
-      showReference: false,
-      referenceAmount: '',
-      referenceNote: '',
-      showPaid: true,
-      paidLabel: order.status === 4 ? ORDER_COPY.timeoutPaidLabel : ORDER_COPY.paidLabel,
-      paidAmount: formatMoney(order.payAmount),
+      showPaid: settled !== null,
+      paidLabel:
+        settled === null
+          ? ''
+          : order.status === 4
+            ? ORDER_COPY.timeoutPaidLabel
+            : ORDER_COPY.paidLabel,
+      paidAmount: settled === null ? '' : formatMoney(settled),
     }
   }
 
-  // 未支付：只有参考金额与说明。`estimatedAmount` 缺失时整行不渲染，
-  // 但说明句仍然成立（取件时由服务端算）。
+  // 已定价但还没支付（未闭合超时单）：应收已定格，词是「本次应收」。
+  // ⚠️ `view.amount === null`（应收未定价）时整块不画，**不退回「参考金额」**：
+  // 这类单的应收永远定不下来（出口是管理端人工闭合），而 AC1 的未定价分支
+  // 不覆盖它（见 `utils/order-pricing.ts` 文件头的「AC1 不覆盖」一节）。
+  if (isPricedOrder(order)) {
+    const view = amountViewOf(order)
+    return {
+      ...cleared,
+      showReceivable: view.amount !== null,
+      receivableLabel: view.amount === null ? '' : ORDER_COPY.receivableLabel,
+      receivableAmount: view.amount === null ? '' : formatMoney(view.amount),
+    }
+  }
+
+  // 未定价的**正常**单：参考金额 + 一句说明。说明句只在**还没取件**时成立 ——
+  // 取件之后金额已经定格，再谈「以取件时计算」就是又一句过期的话。
+  // ⚠️ 应收未定价的超时单走不到这里（它在上面的 `isPricedOrder` 支就结束了）。
   return {
-    showFee: true,
-    showFeeDetail: false,
-    feeRows: [],
+    ...cleared,
     showReference: order.estimatedAmount !== null,
+    referenceLabel: order.estimatedAmount === null ? '' : ORDER_COPY.referenceLabel,
     referenceAmount:
       order.estimatedAmount === null ? '' : formatMoney(order.estimatedAmount),
-    referenceNote: ORDER_COPY.referenceNote,
-    showPaid: false,
-    paidLabel: '',
-    paidAmount: '',
+    referenceNote: order.endAt === null ? ORDER_COPY.referenceNote : '',
   }
 }
 
@@ -302,33 +374,88 @@ function paymentsOf(detail: OrderDetailResponse): PaymentRow[] {
   }))
 }
 
+/**
+ * 主行动的种类 → 那个词。**一张表**：`kind` 决定去向，`label` 是它唯一对应的说法。
+ *
+ * ⚠️ 从前这两件事各写一遍 `canPickup ? … : canCancel ? … : isArrears ? …` 级联，
+ * 改一处漏一处就会让「按钮说什么」与「点下去去哪」分叉（写着结清、点下去开柜门）。
+ */
+const PRIMARY_ACTIONS = {
+  pickup: PICKUP_SHEET_COPY.pickupAction,
+  waiting: ORDER_COPY.continueWaiting,
+  settle: SETTLE_COPY.action,
+} as const
+
+type PrimaryActionKind = keyof typeof PRIMARY_ACTIONS
+
+/** 参与主行动派生的四个判定 —— 每个都由自己的唯一实现在我这边算好再传进来。 */
+interface PrimaryActionFlags {
+  /** 取件入口（与共享取件层同一条谓词）。 */
+  canPickup: boolean
+  /** 待存入：可取消（本页独有的出口）。 */
+  canCancel: boolean
+  /** 已交付 ∧ 未收 > 0：结清。 */
+  isArrears: boolean
+  /** 取件死路：**没有任何出口**（级联第一支直接落空）。 */
+  blocked: boolean
+}
+
+/**
+ * 唯一的派生顺序 —— 取件排第一，因为物还在柜里时拿回东西最要紧。
+ *
+ * 三个出口本该互斥（取件要 `endAt` 空、结清要 `endAt` 有值、取消要还没存入）；
+ * 万一同时为真，这张表的顺序就是仲裁，不再有第二处 `?:`。
+ */
+const PRIMARY_ACTION_ORDER: readonly {
+  kind: PrimaryActionKind
+  when: (flags: PrimaryActionFlags) => boolean
+}[] = [
+  { kind: 'pickup', when: (flags) => flags.canPickup },
+  { kind: 'waiting', when: (flags) => flags.canCancel },
+  { kind: 'settle', when: (flags) => flags.isArrears },
+]
+
+/** 主行动的一次派生 —— `kind` 与 `label` 一起给出（同源，不可能各说各话）。 */
+function primaryActionOf(flags: PrimaryActionFlags): {
+  kind: PrimaryActionKind | ''
+  label: string
+} {
+  if (flags.blocked) return { kind: '', label: '' }
+  const match = PRIMARY_ACTION_ORDER.find((entry) => entry.when(flags))
+  if (match === undefined) return { kind: '', label: '' }
+  return { kind: match.kind, label: PRIMARY_ACTIONS[match.kind] }
+}
+
 /** 主行动 / 取消 / 历史单出口 —— 每个判定只算一次，避免「按钮文案」与「点击去向」分叉。 */
 function actionsOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
-  // ⚠️ 三个判定都来自 `utils/order-status.ts` 的唯一实现：取件入口与共享取件层同一条，
-  // 「历史单」就是「不在进行中」（`isActiveOrder` 的补集），本页不再抄状态码。
+  // ⚠️ 四个判定各有唯一实现：取件入口与共享取件层同一条（`canPickupOrder`），
+  // 「历史单」就是「不在进行中」（`isActiveOrder` 的补集），待付看欠费读模型
+  // （`isArrearsOrder`）—— 本页不再抄状态码，也不自己拼 `unpaid > 0`。
   const canPickup = canPickupOrder(order)
   const canCancel = order.status === 2 && order.startAt === null
   const isHistory = isEndedOrder(order)
+  // 待付 = 已交付 ∧ 未收 > 0：结清是**欠费**的出口，不是生命周期的下一格。
+  const isArrears = isArrearsOrder(order)
+  // 取件死路（未定价的超时单）：`/pickup` 恒 `3002`，唯一出口是管理端人工闭合。
+  // ⇒ 底栏**不给行动位**，只说那一句人工处理（判词在 `utils/order-pricing.ts`）。
+  const manualPickup = requiresManualHandling(order)
 
-  // 取件入口只按「超时单 → 补缴 / 普通单 → 取件」分两档；两者打开同一个弹层。
-  const primaryAction: OrderDetailPageData['primaryAction'] = canPickup
-    ? 'pickup'
-    : canCancel
-      ? 'waiting'
-      : ''
-  const primaryActionLabel = canPickup
-    ? order.status === 4
-      ? PICKUP_SHEET_COPY.topUpAction
-      : PICKUP_SHEET_COPY.pickupAction
-    : canCancel
-      ? ORDER_COPY.continueWaiting
-      : ''
+  const { kind: primaryAction, label: primaryActionLabel } = primaryActionOf({
+    canPickup,
+    canCancel,
+    isArrears,
+    blocked: manualPickup,
+  })
 
   return {
     canPickup,
-    showActionBar: canPickup || canCancel,
+    showActionBar: manualPickup || canPickup || canCancel || isArrears,
     primaryAction,
+    // 底栏而不是「没有底栏」：用户需要一个能读到原因的出口，只是那个出口不是按钮。
+    showPrimaryAction: primaryAction !== '',
     primaryActionLabel,
+    showActionHint: manualPickup,
+    actionHint: manualPickup ? PICKUP_SHEET_COPY.manualRequired : '',
     showCancel: canCancel,
     cancelActionLabel: ORDER_CANCEL_COPY.action,
     showScanEntry: isHistory,
@@ -346,6 +473,8 @@ function pickupOrderOf(detail: OrderDetailResponse): PickupOrder {
     endAt: order.endAt,
     payAmount: order.payAmount,
     estimatedAmount: order.estimatedAmount,
+    // 未闭合超时单上它就是定格应收（确认层拿它说「本次应收」）。
+    unpaid: order.unpaid,
     siteName: detail.locker.siteName,
     lockerNo: detail.locker.lockerNo,
     cellNo: detail.locker.cellNo,
@@ -433,10 +562,25 @@ function continueWaiting(page: OrderDetailPageInstance): void {
 }
 
 /**
+ * 待付单的底栏结清 —— 成功**原地重拉 `13.9`**（底栏那条行动随之消失），不导航。
+ *
+ * ⚠️ 与列表页走的是同一份实现（`utils/order-settle.ts`）：`3002` 里「已结清」那一种
+ * 按成功处理，其余按失败归因 —— 两处入口不许各有一套说法。
+ * ⚠️ 结清**不开门**：这里没有等待页、没有开门指令、不打开取件层。
+ */
+async function settle(page: OrderDetailPageInstance): Promise<void> {
+  const runtime = runtimeOf(page)
+  if (runtime.orderId === null || page.data.primaryAction !== 'settle') return
+  const outcome = await settleOneOrder(runtime.orderId)
+  if (!outcome.settled) return
+  await load(page, 'refresh')
+}
+
+/**
  * 已存入 / 已超时 —— 打开共享取件层。
  *
- * ⚠️ 页面只把 `PickupOrder` 塞进 `data`，弹层自己负责 `13.11` 与支付状态机。
- * 这里不画金额、不调支付接口、不判断「付没付过」。
+ * ⚠️ 页面只把 `PickupOrder` 塞进 `data`，弹层自己负责 `13.23` 与取件状态机。
+ * 这里不画金额、不调取件接口、不判断「付没付过」。
  */
 function openPickup(page: OrderDetailPageInstance): void {
   const runtime = runtimeOf(page)
@@ -445,10 +589,11 @@ function openPickup(page: OrderDetailPageInstance): void {
 }
 
 /**
- * 取件层支付成功 —— 宿主的去向：详情入口 `redirectTo` 等待页（`mode=pickup`）。
+ * 取件层取件成功 —— 宿主的去向：详情入口 `redirectTo` 等待页（`mode=pickup`）。
  *
- * ⚠️ 不在详情页停留、不 toast「支付成功」：成功文案已在弹层里逐字呈现，
- * 用户点「知道了」之后应当直接看到「已发出开门指令」的等待页。
+ * ⚠️ 不在详情页停留、不再 toast 一个成功态：取件文案已在弹层里逐字呈现
+ * （「请取走物品并关门」+「本次 ¥X 已计入待付」），用户点「知道了」之后
+ * 应当直接看到「已发出开门指令」的等待页。
  */
 function pickupSuccess(page: OrderDetailPageInstance): void {
   const runtime = runtimeOf(page)
@@ -503,7 +648,7 @@ async function cancel(page: OrderDetailPageInstance): Promise<void> {
   page.setData({ cancelDisabled: false })
 
   if (!result.ok) {
-    if (result.error.code === ORDER_STATE_CHANGED) {
+    if (result.error.code === CODE_ORDER_STATE_CHANGED) {
       // 服务端状态已变：契约逐字告知，再静默刷新一次把最新状态画回来。
       await alert({ title: ORDER_CANCEL_COPY.title, message: ORDER_CANCEL_COPY.rejected })
       await load(page, 'refresh')
@@ -611,6 +756,12 @@ Component<OrderDetailPageData, Record<string, never>, OrderDetailPageMethods, []
     referenceAmount: '',
     showReference: false,
     referenceNote: '',
+    receivableLabel: ORDER_COPY.receivableLabel,
+    receivableAmount: '',
+    showReceivable: false,
+    unpaidLabel: ORDER_COPY.unpaidLabel,
+    unpaidAmount: '',
+    showUnpaid: false,
     paidLabel: '',
     paidAmount: '',
     showPaid: false,
@@ -623,7 +774,10 @@ Component<OrderDetailPageData, Record<string, never>, OrderDetailPageMethods, []
 
     showActionBar: false,
     primaryAction: '',
+    showPrimaryAction: false,
     primaryActionLabel: '',
+    showActionHint: false,
+    actionHint: '',
     showCancel: false,
     cancelActionLabel: ORDER_CANCEL_COPY.action,
     cancelDisabled: false,
@@ -650,11 +804,18 @@ Component<OrderDetailPageData, Record<string, never>, OrderDetailPageMethods, []
 
     onPrimaryAction(): void {
       const page = this as unknown as OrderDetailPageInstance
-      if (page.data.primaryAction === 'pickup') {
+      const kind = page.data.primaryAction
+      if (kind === 'pickup') {
         openPickup(page)
         return
       }
-      continueWaiting(page)
+      if (kind === 'settle') {
+        void settle(page)
+        return
+      }
+      // ⚠️ 只认三个已知出口：空串是**取件死路**（底栏没有按钮，正常点不到），
+      // 兜底去等待页会把它变成一条「跳过去也办不成」的路。
+      if (kind === 'waiting') continueWaiting(page)
     },
 
     onCancel(): void {

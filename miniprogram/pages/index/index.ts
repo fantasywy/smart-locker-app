@@ -13,6 +13,8 @@
 // 3. **进行中订单区**（#67）：两条流 `status=2` / `status=4`（各 `pageSize=100`）取数，
 //    过滤后合并去重，按「已超时 → 待存入 → 已存入」+ id 倒序排序；前两张上卡，
 //    `N > 2` 时给「查看全部 N 个」切到订单 tab。
+// 4. **待付提示条**（#83）：`GET /arrears`（`13.25`）取 `{orderCount, totalUnpaid}`；
+//    **没有欠费时整条不存在**（ADR-0004 §5），有欠费时一条可点提示，点击进订单列表的待付组。
 //
 // ## 四条纪律
 //
@@ -32,20 +34,28 @@
 // - **不写页面路径字面量**：柜机页 / 详情页 / 订单 tab / 附近 tab 的路径都来自
 //   `utils/routes.ts` 与 `startup/copy.ts`。`wx.*To` 拿到不存在的路径是**静默失败**。
 //
+// ## 待付提示条为什么不能自己判「有没有欠费」
+//
+// 待付是**订单的派生视图**，首页只有两条进行中流，看不到已结束的单 —— 所以「欠多少」
+// 只能问 `13.25`。⚠️ 也因此**不做前置置灰**：能不能下单由 `5005` 裁决（#85），
+// 前端预查汇总再置灰会让「能不能下单」出现两个真值。
+//
 // ⚠️ 用的是 `Component()` 而不是 `Page()` —— 全端页面都按这一形态落地，
 // 且 `Component` 的 `lifetimes` 让「订阅在 `attached`、退订在 `detached`」这件事
 // 有明确的挂载点。
 
-import { getOrders } from '../../api/orders'
+import { getArrears, getOrders } from '../../api/orders'
 import { createStartupGate } from '../../startup/gate'
 import type { StartupGate, StartupState } from '../../startup/gate'
 import { HOME_PAGE_COPY, NEARBY_PATH, ORDER_LIST_PATH } from '../../startup/copy'
 import { showToast } from '../../utils/feedback'
 import { mergeActiveOrders } from '../../utils/order-active'
+import { arrearsSummaryOf } from '../../utils/order-amounts'
 import { cardOrderOf } from '../../utils/order-card'
+import { requestOrderListTab } from '../../utils/order-list-intent'
 import { ORDER_DETAIL_PATH, STATIC_EXIT_PATHS } from '../../utils/routes'
 import { scanToLocker } from '../../utils/scan-locker'
-import type { OrderCardOrder, OrderSummary } from '../../types/orders'
+import type { ArrearsResponse, OrderCardOrder, OrderSummary } from '../../types/orders'
 
 /**
  * 闸门实例 —— **模块级的单例**，不是 `data` 里的一员。
@@ -101,6 +111,15 @@ interface IndexPageData {
 
   /** 附近入口条的唯一一句文案 —— 无距离 / 余位等动态数据。 */
   nearbyLabel: string
+
+  /**
+   * 待付提示条（#83）—— **有欠费才存在**。
+   *
+   * ⚠️ `arrearsHint` 是「待付 N 笔 · ¥X」的成品串（模板的替换在 `utils/order-amounts.ts`），
+   * 没有欠费时是空串、`showArrearsHint` 为 false，整条不渲染。
+   */
+  showArrearsHint: boolean
+  arrearsHint: string
 }
 
 interface IndexPageInstance {
@@ -172,6 +191,31 @@ function showOrdersSkeleton(page: IndexPageInstance): void {
 }
 
 /**
+ * 待付提示条 —— `13.25` 的两个数 → 一句话。
+ *
+ * ⚠️ **拿不到汇总时保持现状**（首屏就是不显示）：汇总失败不等于「没有欠费」，
+ * 但也不该让首页因为一条新增请求而报错。`0 笔` 才是「确认没有欠费」。
+ */
+function renderArrearsHint(
+  page: IndexPageInstance,
+  result: { ok: true; data: ArrearsResponse } | { ok: false },
+): void {
+  if (!result.ok) return
+  const text = arrearsSummaryOf(result.data)
+  page.setData({ showArrearsHint: text !== '', arrearsHint: text })
+}
+
+/**
+ * 待付提示条的**独立读取**（A4）。
+ *
+ * ⚠️ 它不在订单区的 `Promise.all` 里：那是「进行中」的关键路径，而这一条只是
+ * 「有债时的一条提示」。晚到就晚出现 —— 也正因为晚到，**不要**在它回来时重画订单区。
+ */
+async function refreshArrearsHint(page: IndexPageInstance): Promise<void> {
+  renderArrearsHint(page, await getArrears())
+}
+
+/**
  * 订单区失败归因 —— 三类失败互不混淆：
  *   • 首屏 / 重试 → 页内「订单加载失败 / 重试」；
  *   • 下拉刷新   → toast「刷新失败，请稍后重试」，保留旧卡；
@@ -197,10 +241,13 @@ function handleOrdersFailure(page: IndexPageInstance, source: OrdersSource): voi
 }
 
 /**
- * 取两条进行中流并合并。
+ * 取两条进行中流并合并（#67）；待付提示条走**它自己的一次读取**（#83 / A4）。
  *
  * ⚠️ **事务式替换**：两条流都成功之前不动界面 —— 刷新失败时用户看到的仍是上一份
  * 成功数据。`Promise.all` 并行的原因：两条流互不依赖，串行只会让首屏多等一个往返。
+ *
+ * ⚠️ 待付汇总**既不参与成功判定、也不参与这次等待**：一条新增的汇总失败或变慢
+ * 都不该影响订单区（它是「有债时的一条提示」，不是订单区的内容，更不是它的前置条件）。
  */
 async function loadOrders(page: IndexPageInstance, source: OrdersSource): Promise<void> {
   const runtime = runtimeOf(page)
@@ -209,10 +256,16 @@ async function loadOrders(page: IndexPageInstance, source: OrdersSource): Promis
   runtime.started = true
   if (source === 'initial' || source === 'retry') showOrdersSkeleton(page)
 
-  const [status2, status4] = await Promise.all([
+  // ⚠️ **待付提示条不在这批里**（A4）：它只是「有债时的一条提示」，
+  // 没有理由坐在订单区的关键路径上 —— 汇总慢不该拖住「进行中」。
+  // 先发出两条订单流（保持既有请求顺序），再让提示条自己走一条。
+  const orders = Promise.all([
     getOrders({ status: 2, pageSize: ACTIVE_PAGE_SIZE }),
     getOrders({ status: 4, pageSize: ACTIVE_PAGE_SIZE }),
   ])
+  void refreshArrearsHint(page)
+
+  const [status2, status4] = await orders
   runtime.inFlight = false
 
   if (!status2.ok || !status4.ok) {
@@ -265,6 +318,13 @@ Component({
      * 点击只做 `switchTab`，目标来自 `NEARBY_PATH`（tab 路径写错是静默失败）。
      */
     nearbyLabel: HOME_PAGE_COPY.nearbyEntry,
+
+    /**
+     * 待付提示条 —— **默认不存在**（没有欠费时连一个空壳都不占位）。
+     * 句子是 `13.25` 的两个数拼出来的，模板只有 `ARREARS_COPY.summary` 一个家。
+     */
+    showArrearsHint: false,
+    arrearsHint: '',
   } as IndexPageData,
 
   lifetimes: {
@@ -375,6 +435,20 @@ Component({
     onViewAll(): void {
       const page = this as unknown as IndexPageInstance
       if (!page.data.showViewAll) return
+      wx.switchTab({ url: `/${ORDER_LIST_PATH}` })
+    },
+
+    /**
+     * 待付提示条 → 订单列表的**待付组**（#83）。
+     *
+     * ⚠️ `switchTab` **带不了参数** ⇒ 顺序必须是「先写内存意图、再切 tab」：
+     * 订单列表的 `onShow` 会把它取走（读后即清）并滚到待付组。
+     * ⚠️ 不写 storage：首页有「零 storage」守卫，而一次性意图也不该进持久层。
+     */
+    onArrears(): void {
+      const page = this as unknown as IndexPageInstance
+      if (!page.data.showArrearsHint) return
+      requestOrderListTab('arrears')
       wx.switchTab({ url: `/${ORDER_LIST_PATH}` })
     },
 

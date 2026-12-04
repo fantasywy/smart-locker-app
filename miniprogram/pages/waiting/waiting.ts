@@ -12,8 +12,8 @@
 // 全部由 `13.9` 的 `status` / `startAt` / `endAt` / `payAmount` 派生：
 //
 //   status=7                      → cancelled（订单已取消）
-//   status=3                      → picked（已完成取件 + 实付）
-//   status=4 且 endAt != null     → timeoutEnd（已完成取件 + 超时结束 + 已付）
+//   status=3                      → picked（已完成取件 + 实付 / 待付）
+//   status=4 且 endAt != null     → timeoutEnd（已完成取件 + 超时结束 + 已付 / 待付）
 //   status=5 / 6                  → ended（已结束 / 已退款）
 //   status=2 且 startAt != null   → stored（已存入 + 取件码）
 //   其余（含 status=4 且 endAt=null → 取件等待）→ waiting
@@ -34,15 +34,28 @@
 //   • 取消只在「存入等待」（status=2 且 startAt=null、且方向为存入）出现；
 //     二次确认 → `13.10`；成功 toast + 切 cancelled；`3002` 用契约逐字弹窗。
 //     存入路径**没有重试** —— 失败不自动重发。
-//   • 取件停滞的「重新开门」二次确认后重发 `13.11`（幂等）；
-//     成功 toast「已重新发出开门指令」并重新等待，失败「没收到结果，请稍后重试」。
+//   • 取件停滞的「重新开门」二次确认后重发 `13.23` 取件端点（幂等，只重发开门指令、
+//     金额沿用已定格值）；成功 toast「已重新发出开门指令」并重新等待，失败「没收到结果，请稍后重试」。
+//     ⚠️ 它原来调的是 `13.11`（付了才开门）—— 留着会在用户重试时悄悄扣一笔钱。
+//   • **取件死路**（应收未定价的超时单，`requiresManualHandling`）：`13.9` 一回来就
+//     `reopenBlocked`，所以「重新开门」**从不出现**（不是撞一次必败的 `/pickup` 才收）。
+//     ⚠️ 判据只来自**读到过**的 `13.9`：20 次轮询全失败的未知态不判死路，
+//     否则一次网络抖动就会把「可重开」的出口收掉。
 
-import { cancelOrder, getOrderDetail, payOrder } from '../../api/orders'
+import { cancelOrder, getOrderDetail, pickupOrder } from '../../api/orders'
 import type { OrderDetailOrder, OrderDetailResponse } from '../../types/orders'
-import { ORDER_LIST_PATH, PAGE_TITLES, WAITING_PAGE_COPY } from '../../startup/copy'
+import {
+  ARREARS_COPY,
+  ORDER_LIST_PATH,
+  PAGE_TITLES,
+  WAITING_PAGE_COPY,
+} from '../../startup/copy'
 import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatMoney } from '../../utils/money'
-import { resolveOrderStatus } from '../../utils/order-status'
+import { arrearsAmountOf, settledAmountOf } from '../../utils/order-amounts'
+import { CODE_ORDER_STATE_CHANGED } from '../../utils/order-codes'
+import { requiresManualHandling } from '../../utils/order-pricing'
+import { isTimeoutAwaitingPickup, resolveOrderStatus } from '../../utils/order-status'
 import { scanToLocker } from '../../utils/scan-locker'
 
 /** 轮询间隔 —— spec §4 逐字：每 3 秒一次。 */
@@ -59,9 +72,6 @@ const ORDER_NOT_FOUND = 3001
 
 /** `13.9` 非本人订单（契约 §13.9 :1197）。 */
 const ORDER_FORBIDDEN = 8003
-
-/** `13.10` 取消被拒：订单状态已变化 / 开门指令已回执（契约 §13.10 :1204）。 */
-const ORDER_STATE_CHANGED = 3002
 
 /** 等待页的页面态 —— 前四个是进行中，其余是终局 / 不存在。 */
 type WaitingPhase =
@@ -170,6 +180,10 @@ interface WaitingRuntime {
   canCancel: boolean
   cancelling: boolean
   reopening: boolean
+  /** 最近一次 `13.9` 显示「已超时、还没取走」—— 取件死路的判据。 */
+  timeoutAwaitingPickup: boolean
+  /** 已经撞上取件死路：收掉「重新开门」，不再提供重试。 */
+  reopenBlocked: boolean
 }
 
 /** 页面实例 → 运行时。`WeakMap` 不缓存业务数据，只把时序状态挂在实例上。 */
@@ -195,6 +209,8 @@ function runtimeOf(page: WaitingPageInstance): WaitingRuntime {
       canCancel: false,
       cancelling: false,
       reopening: false,
+      timeoutAwaitingPickup: false,
+      reopenBlocked: false,
     }
     runtimes.set(page, runtime)
   }
@@ -241,8 +257,13 @@ function syncChrome(
     manualCheckLabel: checking ? WAITING_PAGE_COPY.checking : WAITING_PAGE_COPY.manualCheck,
     showCancel: cancelAllowed && runtime.canCancel,
     cancelDisabled: checking || runtime.cancelling,
-    showReopen: phase === 'stalled' && runtime.direction === 'pickup',
+    // 取件死路（未定价超时单）：说清「需人工处理」，并且**不再给重试**。
+    showReopen:
+      phase === 'stalled' && runtime.direction === 'pickup' && !runtime.reopenBlocked,
     reopenDisabled: runtime.reopening,
+    stalledHint: runtime.reopenBlocked
+      ? WAITING_PAGE_COPY.reopenManualRequired
+      : WAITING_PAGE_COPY.stalledHint,
     ...patch,
   })
 }
@@ -309,15 +330,25 @@ function enterMissing(page: WaitingPageInstance): void {
   })
 }
 
-/** 取件终局的金额块 —— 只有 `payAmount` 有值时才渲染。 */
+/**
+ * 取件终局的金额块 —— 三种说法按优先级，同一时刻只有一种：
+ *
+ *   1. 已交付 ∧ 未收 > 0 → **待付**（`unpaid`）—— 欠费单跨 `status 3` / `4`，
+ *      这两条终局分支都得先问它：写「实付」是假话，整块吞掉则是让用户以为没账；
+ *   2. 收过钱（`payAmount > 0`）→ **实付** / `TIMEOUT` 单 **已付**；
+ *   3. `payAmount` 为空或 0 → 一个数都不画（「实付 ¥0.00」是句假话，#86 AC4）。
+ */
 function amountOf(
   order: OrderDetailOrder,
-  label: string,
+  settledLabel: string,
 ): { amountLabel: string; amountText: string } {
-  return {
-    amountLabel: label,
-    amountText: order.payAmount === null ? '' : formatMoney(order.payAmount),
+  const arrears = arrearsAmountOf(order)
+  if (arrears !== null) {
+    return { amountLabel: ARREARS_COPY.term, amountText: formatMoney(arrears) }
   }
+  const settled = settledAmountOf(order)
+  if (settled === null) return { amountLabel: '', amountText: '' }
+  return { amountLabel: settledLabel, amountText: formatMoney(settled) }
 }
 
 /**
@@ -339,6 +370,15 @@ function renderDetail(
   // 终局分流也不再按状态码裸 switch —— 那正是「同一张单在列表与等待页分组不同」的来源。
   const statusKey = resolveOrderStatus(order.status, order.startAt, order.endAt).key
   runtime.canCancel = statusKey === 'waitingDrop' && runtime.direction === 'drop'
+  runtime.timeoutAwaitingPickup = isTimeoutAwaitingPickup(order)
+  // **进页就收口**（A1 复核）：读到过 `13.9` 且这单是取件死路（应收未定价的超时单）
+  // ⇒ 从这一刻起就没有「重新开门」这条路 —— 不靠撞一次必然 `3002` 的 `/pickup` 才知道。
+  // AC #82「不提供重试」的边界就是**这一次也不给**，而不是「撞过一次之后不再给」。
+  //
+  // ⚠️ 只有**读到过** `13.9` 才会走到这里：20 次轮询全失败的未知态（网络抖动）
+  // 不会把死路判成立，`reopenBlocked` 保持 false —— 那时「重新开门」仍是真实可用的路。
+  // ⚠️ 单向闩：一旦成立就一直收着（服务端 `3002` 是同一条路的确认，不是另一条信息）。
+  if (requiresManualHandling(order)) runtime.reopenBlocked = true
 
   if (statusKey === 'cancelled') {
     enterTerminal(page, {
@@ -566,7 +606,7 @@ async function cancel(page: WaitingPageInstance): Promise<void> {
   if (runtime.destroyed || runtime.terminal) return
 
   if (!result.ok) {
-    if (result.error.code === ORDER_STATE_CHANGED) {
+    if (result.error.code === CODE_ORDER_STATE_CHANGED) {
       syncChrome(page, phaseBefore)
       // 取消没发生，订单仍在等待 —— 轮询要继续（刚才为发请求暂停过）；
       // 但从停滞发起时轮询本来就是停的，不能被这次失败重新拉起来。
@@ -598,7 +638,7 @@ async function cancel(page: WaitingPageInstance): Promise<void> {
   })
 }
 
-/** 打开「重新开门？」二次确认，确认后重发幂等的 `13.11`。 */
+/** 打开「重新开门？」二次确认，确认后重发幂等的 `13.23`。 */
 async function reopen(page: WaitingPageInstance): Promise<void> {
   const runtime = runtimeOf(page)
   if (
@@ -623,13 +663,20 @@ async function reopen(page: WaitingPageInstance): Promise<void> {
   runtime.reopening = true
   syncChrome(page, 'stalled')
 
-  const result = await payOrder(orderId)
+  const result = await pickupOrder(orderId)
   runtime.reopening = false
   if (runtime.destroyed || runtime.terminal) return
 
   if (!result.ok) {
     if (result.error.code === ORDER_NOT_FOUND || result.error.code === ORDER_FORBIDDEN) {
       enterMissing(page)
+      return
+    }
+    // 已超时未取件的单：取件的 `3002` 是死路（应收未定价 / 物品已离柜），再点一次
+    // 必然再失败 —— 如实说「需人工处理」，并把「重新开门」收掉。
+    if (result.error.code === CODE_ORDER_STATE_CHANGED && runtime.timeoutAwaitingPickup) {
+      runtime.reopenBlocked = true
+      syncChrome(page, 'stalled')
       return
     }
     syncChrome(page, 'stalled')

@@ -1,4 +1,4 @@
-// **订单详情页** 的验收 —— ticket #64 / spec #57 §7 + §14。
+// **订单详情页** 的验收 —— ticket #64 / spec #57 §7 + §14，ticket #84 起待付单底栏可结清。
 //
 // ## 这个文件挡的是什么
 //
@@ -21,6 +21,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installWxStub, jsonResponse } from '../helpers/wx'
+import { networkFailure } from '../helpers/wx'
 import { requestsTo, respondInOrder, sentRequests } from '../helpers/http'
 import { BASE_URL } from '../../miniprogram/request/config'
 import {
@@ -33,6 +34,7 @@ import {
   PICKUP_SHEET_COPY,
   RETRY_LABEL,
   SCAN_COPY,
+  SETTLE_COPY,
 } from '../../miniprogram/startup/copy'
 import { LOCKER_PATH, WAITING_PATH } from '../../miniprogram/utils/routes'
 import type { InstalledWxStub } from '../helpers/wx'
@@ -60,6 +62,7 @@ const detailWxml = (): string =>
 const ORDER_ID = 1001
 const DETAIL_URL = `${BASE_URL}/api/app/v1/orders/${ORDER_ID}`
 const CANCEL_URL = `${DETAIL_URL}/cancel`
+const SETTLE_URL = `${DETAIL_URL}/settle`
 
 /** 一份契约形状的 `13.9` 响应体 —— 默认是「存入等待」（status=2 / startAt=null）。 */
 function detailBody(
@@ -136,6 +139,50 @@ function completedBody(overrides: Record<string, unknown> = {}): Record<string, 
     estimatedAmount: null,
     ...overrides,
   })
+}
+
+/**
+ * 一张**待付**单的 `13.9` —— 已交付（`endAt` 有值）、未收 > 0。
+ *
+ * `paid === false` 是欠费读模型（后端 `paid = unpaid == null ? null : unpaid == 0`）；
+ * 详情页拿它判「这一单还能不能结清」，读它的只有 `utils/order-amounts.ts`。
+ */
+function arrearsBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return detailBody({
+    status: 3,
+    startAt: '2025-04-01T09:00:00+08:00',
+    endAt: '2025-04-01T10:30:00+08:00',
+    payAmount: null,
+    estimatedAmount: null,
+    unpaid: 3600,
+    paid: false,
+    ...overrides,
+  })
+}
+
+/** 结清之后的同一张单 —— 未收归零，于是底栏不再有「结清」。 */
+function settledBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return arrearsBody({ payAmount: 3600, unpaid: 0, paid: true, ...overrides })
+}
+
+/**
+ * `13.24` 结清成功 —— 与 `13.11` 同形的支付回执（`AppPayVO`），`openCommandIssued` 恒 `false`。
+ */
+function settleBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    code: 0,
+    message: 'ok',
+    data: {
+      payNo: 'P-1',
+      payAmount: 3600,
+      channel: 1,
+      paidAt: '2025-04-01T10:40:00+08:00',
+      orderStatus: 3,
+      paid: true,
+      openCommandIssued: false,
+      ...overrides,
+    },
+  }
 }
 
 function businessError(code: number): Record<string, unknown> {
@@ -259,7 +306,9 @@ describe('#64 订单详情 · 文案与共享状态表', () => {
   it('⚠️ 费用与结构的文案逐字', () => {
     expect(ORDER_COPY).toMatchObject({
       referenceLabel: '参考金额',
-      referenceNote: '以取件支付时服务端计算为准',
+      referenceNote: '以取件时服务端计算为准',
+      receivableLabel: '本次应收',
+      unpaidLabel: '待付',
       baseFeeLabel: '基础费',
       overtimeFeeLabel: '超时费',
       discountLabel: '优惠',
@@ -594,7 +643,7 @@ describe('#64 订单详情 · 费用矩阵', () => {
     expect(viewOf(page).showReference).toBe(true)
     expect(viewOf(page).referenceLabel).toBe(ORDER_COPY.referenceLabel)
     expect(viewOf(page).referenceAmount).toBe('¥18.00')
-    expect(viewOf(page).referenceNote).toBe('以取件支付时服务端计算为准')
+    expect(viewOf(page).referenceNote).toBe('以取件时服务端计算为准')
     expect(viewOf(page).showPaid).toBe(false)
   })
 
@@ -645,21 +694,26 @@ describe('#64 订单详情 · 费用矩阵', () => {
     expect(viewOf(page).paidAmount).toBe('¥18.00')
   })
 
-  it('⚠️ `TIMEOUT` 未取件未支付：参考金额 + 说明，不出现「还需支付」', async () => {
+  it('⚠️ `TIMEOUT` 未取件未支付：说「本次应收」与定格的未收，不出现「参考」与「还需支付」', async () => {
     const { page } = await enter({ id: String(ORDER_ID) }, [
       detailBody({
         status: 4,
         startAt: '2025-04-01T09:00:00+08:00',
         endAt: null,
-        estimatedAmount: 2400,
+        estimatedAmount: 9900,
+        unpaid: 2400,
         pickupCode: '385214',
       }),
     ])
 
     expect(viewOf(page).showFeeDetail).toBe(false)
-    expect(viewOf(page).referenceAmount).toBe('¥24.00')
-    expect(viewOf(page).referenceNote).toBe(ORDER_COPY.referenceNote)
+    expect(viewOf(page).showReference).toBe(false)
+    expect(viewOf(page).showReceivable).toBe(true)
+    expect(viewOf(page).receivableLabel).toBe(ORDER_COPY.receivableLabel)
+    expect(viewOf(page).receivableAmount).toBe('¥24.00')
+    expect(viewOf(page).referenceNote).toBe('')
     expect(viewOf(page).showPaid).toBe(false)
+    expect(JSON.stringify(viewOf(page))).not.toContain('参考')
     expect(JSON.stringify(viewOf(page))).not.toContain('还需支付')
   })
 
@@ -694,6 +748,144 @@ describe('#64 订单详情 · 费用矩阵', () => {
     expect(viewOf(page).referenceAmount).toBe('¥1,234.56')
     expect(detailSource()).not.toContain('/ 100')
     expect(detailSource()).not.toContain('/100')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #86 金额四口径
+// ---------------------------------------------------------------------------
+
+describe('#86 订单详情 · 金额四口径（参考金额 / 本次应收 / 待付 / 实付）', () => {
+  type AmountKind = 'reference' | 'receivable' | 'unpaid' | 'paid'
+
+  interface FeeCase {
+    name: string
+    body: Record<string, unknown>
+    kind: AmountKind
+    label: string
+    amount: string
+  }
+
+  const cases: readonly FeeCase[] = [
+    {
+      name: '未定价 → 参考金额（永远带「参考」）',
+      body: storedBody(),
+      kind: 'reference',
+      label: ORDER_COPY.referenceLabel,
+      amount: '¥18.00',
+    },
+    {
+      name: '已定价超时单 → 本次应收（取定格未收，不取还在涨的 estimatedAmount）',
+      body: detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: 2400,
+        pickupCode: '385214',
+      }),
+      kind: 'receivable',
+      label: ORDER_COPY.receivableLabel,
+      amount: '¥24.00',
+    },
+    {
+      name: '已交付欠费 → 待付（不是空白，也不是实付）',
+      body: arrearsBody(),
+      kind: 'unpaid',
+      label: ORDER_COPY.unpaidLabel,
+      amount: '¥36.00',
+    },
+    {
+      name: '结清之后 → 实付',
+      body: settledBody(),
+      kind: 'paid',
+      label: ORDER_COPY.paidLabel,
+      amount: '¥36.00',
+    },
+  ]
+
+  for (const item of cases) {
+    it(`⚠️ ${item.name}`, async () => {
+      const { page } = await enter({ id: String(ORDER_ID) }, [item.body])
+      const view = viewOf(page)
+
+      const shown: Record<AmountKind, boolean> = {
+        reference: view.showReference === true,
+        receivable: view.showReceivable === true,
+        unpaid: view.showUnpaid === true,
+        paid: view.showPaid === true,
+      }
+      const labels: Record<AmountKind, unknown> = {
+        reference: view.referenceLabel,
+        receivable: view.receivableLabel,
+        unpaid: view.unpaidLabel,
+        paid: view.paidLabel,
+      }
+      const amounts: Record<AmountKind, unknown> = {
+        reference: view.referenceAmount,
+        receivable: view.receivableAmount,
+        unpaid: view.unpaidAmount,
+        paid: view.paidAmount,
+      }
+
+      expect(shown[item.kind], `应只显示「${item.kind}」这一种金额`).toBe(true)
+      for (const kind of Object.keys(shown) as AmountKind[]) {
+        if (kind !== item.kind) expect(shown[kind], `${kind} 不应同时出现`).toBe(false)
+      }
+      expect(labels[item.kind]).toBe(item.label)
+      expect(amounts[item.kind]).toBe(item.amount)
+    })
+  }
+
+  it('⚠️ 已定价的单连「参考」二字都不出现（金额词与说明句都算）', async () => {
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: 2400,
+      }),
+    ])
+
+    expect(viewOf(page).showReference).toBe(false)
+    expect(JSON.stringify(viewOf(page))).not.toContain('参考')
+  })
+
+  it('⚠️ 应收未定价的超时单：金额位整块不画（AC1 的未定价分支不覆盖它，A5）', async () => {
+    // #86 AC1 字面是「未定价的单显示『参考金额』」，但它指的是**还在随用时增长、
+    // 终会定格**的那些单。应收未定价的超时单不在其中：它的应收永远定不下来
+    // （出口是管理端人工闭合），把还在涨的 `estimatedAmount` 标成「参考金额」
+    // 等于给它一个永远不会成立的账单 —— 那是第二种假话。
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        // 服务端仍在按 now() 现算 —— 未知 ≠ 零。
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+    ])
+    const view = viewOf(page)
+
+    expect(view.showReference).toBe(false)
+    expect(view.showReceivable).toBe(false)
+    expect(view.showUnpaid).toBe(false)
+    expect(view.showPaid).toBe(false)
+    expect(JSON.stringify(view)).not.toContain('参考')
+    expect(JSON.stringify(view)).not.toContain('¥99.00')
+  })
+
+  it('⚠️ 实收为 0 时不画「实付 ¥0.00」—— 明细照常，总额那一行不渲染', async () => {
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      paidBody({ payAmount: 0 }),
+    ])
+
+    expect(viewOf(page).showFeeDetail).toBe(true)
+    expect(viewOf(page).showPaid).toBe(false)
+    expect(viewOf(page).paidAmount).toBe('')
+    expect(JSON.stringify(viewOf(page))).not.toContain('¥0.00')
   })
 })
 
@@ -900,7 +1092,7 @@ describe('#64 订单详情 · 主行动', () => {
     expect(wx.navigateTo).not.toHaveBeenCalled()
   })
 
-  it('⚠️ 已存入：底栏「取件开门」打开共享取件层，页面不自己跳转', async () => {
+  it('⚠️ 已存入：底栏「开门取件」打开共享取件层，页面不自己跳转', async () => {
     const { wx, page } = await enter({ id: String(ORDER_ID) }, [storedBody()])
 
     expect(viewOf(page).canPickup).toBe(true)
@@ -927,23 +1119,108 @@ describe('#64 订单详情 · 主行动', () => {
     expect(wx.navigateTo).not.toHaveBeenCalled()
   })
 
-  it('⚠️ 已超时未取件：底栏「补缴并开门」，仍打开同一个取件层', async () => {
+  it('⚠️ 已超时未取件：底栏同样是「开门取件」（取件不再补缴），仍打开同一个取件层', async () => {
     const { page } = await enter({ id: String(ORDER_ID) }, [
       detailBody({
         status: 4,
         startAt: '2025-04-01T09:00:00+08:00',
         payAmount: 500,
         estimatedAmount: 1800,
+        unpaid: 1300,
         pickupCode: '385214',
       }),
     ])
 
     expect(viewOf(page).canPickup).toBe(true)
-    expect(viewOf(page).primaryActionLabel).toBe(PICKUP_SHEET_COPY.topUpAction)
+    expect(viewOf(page).primaryActionLabel).toBe(PICKUP_SHEET_COPY.pickupAction)
     expect(viewOf(page).primaryAction).toBe('pickup')
 
     ;(page.onPrimaryAction as () => void)()
-    expect(viewOf(page).pickupOrder).toMatchObject({ status: 4, payAmount: 500 })
+    // 超时单的「本次应收」要的是 13.9 行上定格的未收（1300），不是还在涨的参考值。
+    expect(viewOf(page).pickupOrder).toMatchObject({ status: 4, payAmount: 500, unpaid: 1300 })
+  })
+
+  it('⚠️ 三个出口的 kind 与 label 同源（一张表派生，B5）', async () => {
+    // 从前「按钮说什么」与「点下去去哪」各写一遍 `canPickup ? … : …` 级联 ——
+    // 改一处漏一处，就会出现「写着结清、点下去开柜门」。
+    const cases = [
+      {
+        body: detailBody({ status: 2, startAt: null }),
+        kind: 'waiting',
+        label: ORDER_COPY.continueWaiting,
+      },
+      {
+        body: storedBody(),
+        kind: 'pickup',
+        label: PICKUP_SHEET_COPY.pickupAction,
+      },
+      {
+        body: arrearsBody(),
+        kind: 'settle',
+        label: SETTLE_COPY.action,
+      },
+    ] as const
+
+    for (const item of cases) {
+      const { page } = await enter({ id: String(ORDER_ID) }, [item.body])
+      const view = viewOf(page)
+      expect(view.primaryAction, `kind 应为 ${item.kind}`).toBe(item.kind)
+      expect(view.primaryActionLabel, `label 应来自同一张表`).toBe(item.label)
+      expect(view.showPrimaryAction).toBe(true)
+      expect(view.showActionHint).toBe(false)
+    }
+  })
+
+  it('⚠️ 未定价的超时单（应收定不下来）：底栏**不给取件行动位**，只说「需人工处理」', async () => {
+    // A1：这类单的 `/pickup` 恒 `3002`（应收未定价），再点一次必然再失败。
+    // 底栏保留（它仍是这一屏的出口），但按钮整个不渲染，只留那一句人工处理。
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+    ])
+
+    const view = viewOf(page)
+    expect(view.showActionBar).toBe(true)
+    expect(view.primaryAction).toBe('')
+    expect(view.primaryActionLabel).toBe('')
+    expect(view.showPrimaryAction).toBe(false)
+    // 句子按引用取自 `PICKUP_SHEET_COPY.manualRequired`（与取件层同一句，不新写）。
+    expect(view.showActionHint).toBe(true)
+    expect(view.actionHint).toBe(PICKUP_SHEET_COPY.manualRequired)
+    // 未定价 ⇒ 一个数都不画（A5），也不退回「参考」。
+    expect(view.showReference).toBe(false)
+    expect(view.showReceivable).toBe(false)
+    expect(JSON.stringify(view)).not.toContain('参考')
+
+    // 模板：主按钮受 `showPrimaryAction` 管，提示句单独一行。
+    expect(detailWxml()).toContain('wx:if="{{ showPrimaryAction }}"')
+    expect(detailWxml()).toContain('{{ actionHint }}')
+  })
+
+  it('⚠️ 死路单误触底栏主按钮也不开取件层、不跳等待页 —— 详情页没有第二个入口', async () => {
+    // 模板上那颗按钮已经受 `showPrimaryAction` 管；这一条挡的是**事件**这一侧：
+    // `onPrimaryAction` 只认三个已知出口，空串（死路）不落任何去向 —— 从前它会兜底
+    // 跳等待页，等于把「取件死路」变成一条「跳过去也办不成」的路。
+    const { wx, page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+    ])
+
+    ;(page.onPrimaryAction as () => void)()
+
+    expect(viewOf(page).pickupOrder).toBeNull()
+    expect(wx.redirectTo).not.toHaveBeenCalled()
+    expect(wx.navigateTo).not.toHaveBeenCalled()
   })
 
   it('⚠️ 取件层 success → 详情页 redirectTo 等待页（mode=pickup），不是 navigateTo', async () => {
@@ -1055,6 +1332,87 @@ describe('#64 订单详情 · 主行动', () => {
     })
     ;(page.onScanEntry as () => void)()
     expect(mocks.showToast).toHaveBeenCalledWith(SCAN_COPY.scanFailed)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #84 结清一笔
+// ---------------------------------------------------------------------------
+
+describe('#84 订单详情 · 待付单底栏结清', () => {
+  it('⚠️ 待付单：底栏主按钮变成「结清」→ POST /orders/:id/settle；成功：一句「已结清」+ 重拉 13.9，按钮随之消失', async () => {
+    const { wx, page } = await enter({ id: String(ORDER_ID) }, [
+      arrearsBody(),
+      settleBody(),
+      settledBody(),
+    ])
+
+    expect(viewOf(page).showActionBar).toBe(true)
+    expect(viewOf(page).primaryAction).toBe('settle')
+    expect(viewOf(page).primaryActionLabel).toBe(SETTLE_COPY.action)
+    // 待付单不该再有取件入口（物已交付）与取消入口（不是待存入）。
+    expect(viewOf(page).canPickup).toBe(false)
+    expect(viewOf(page).showCancel).toBe(false)
+
+    ;(page.onPrimaryAction as () => void)()
+    await settle()
+
+    const posts = requestsTo(sentRequests(wx.request), SETTLE_URL)
+    expect(posts).toHaveLength(1)
+    expect(posts[0]?.method).toBe('POST')
+    expect(posts[0]?.data).toBeUndefined()
+    expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.success)
+
+    // 原地刷新（重拉 13.9），不导航：那一单已经结清，底栏整条消失。
+    expect(detailRequests(wx)).toHaveLength(2)
+    expect(viewOf(page).showActionBar).toBe(false)
+    expect(viewOf(page).primaryAction).toBe('')
+
+    // 结清**不开门**：不跳等待页、不打开取件层、没有取件请求。
+    expect(wx.redirectTo).not.toHaveBeenCalled()
+    expect(wx.navigateTo).not.toHaveBeenCalled()
+    expect(wx.switchTab).not.toHaveBeenCalled()
+    expect(viewOf(page).pickupOrder).toBeNull()
+    expect(sentRequests(wx.request).some((r) => r.url.includes('/pickup'))).toBe(false)
+  })
+
+  it('⚠️ 重复提交：3002「已结清，无待付金额」按**成功**处理 —— 不弹错误、不重试', async () => {
+    const { wx, page } = await enter({ id: String(ORDER_ID) }, [
+      arrearsBody(),
+      { code: 3002, message: '已结清，无待付金额', data: null },
+      settledBody(),
+    ])
+
+    ;(page.onPrimaryAction as () => void)()
+    await settle()
+
+    expect(mocks.showToast).toHaveBeenCalledTimes(1)
+    expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.success)
+    expect(mocks.alert).not.toHaveBeenCalled()
+    expect(requestsTo(sentRequests(wx.request), SETTLE_URL)).toHaveLength(1)
+    // 该刷的还是要刷：底栏随之消失。
+    expect(viewOf(page).showActionBar).toBe(false)
+  })
+
+  it('⚠️ 其它 3002 与网络失败都按失败归因：一句提示、不刷新、不导航、不自动重试', async () => {
+    const rejected = await enter({ id: String(ORDER_ID) }, [
+      arrearsBody(),
+      { code: 3002, message: '订单尚未闭合', data: null },
+    ])
+    ;(rejected.page.onPrimaryAction as () => void)()
+    await settle()
+    expect(mocks.showToast).toHaveBeenCalledWith('订单尚未闭合')
+    expect(detailRequests(rejected.wx)).toHaveLength(1)
+    expect(rejected.page.data.showActionBar).toBe(true)
+
+    mocks.showToast.mockReset()
+    const offline = await enter({ id: String(ORDER_ID) }, [arrearsBody(), networkFailure()])
+    ;(offline.page.onPrimaryAction as () => void)()
+    await settle()
+    expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.failed)
+    expect(requestsTo(sentRequests(offline.wx.request), SETTLE_URL)).toHaveLength(1)
+    expect(detailRequests(offline.wx)).toHaveLength(1)
+    expect(offline.wx.redirectTo).not.toHaveBeenCalled()
   })
 })
 

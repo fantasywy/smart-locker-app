@@ -1,5 +1,5 @@
 <!--
-  订单列表 —— 进行中在上、已结束在下（spec §6）。
+  订单列表 —— 进行中在上、待付居中、已结束在下（spec §6 / #83）。
 
   ⚠️ **本文件没有一句用户可见字面量**：标题 / 组标题 / 空态 / 失败与加载更多文案
   全部来自 `startup/copy.ts`，页面 `data` 只做转手。
@@ -8,12 +8,16 @@
     loading → 列表骨架（无文字）；
     loadFailed → 页内「订单加载失败 / 重试」，tabBar 仍可用；
     ready + isEmpty → `EMPTY_STATES.orders`（主行动 = 扫码存件）；
-    ready + 列表 → 两组卡片（组标题只在组非空时出现）；
+    ready + 列表 → 三组卡片（组标题只在组非空时出现）；
     ready + 加载更多失败 → 列表底部「加载失败，点击重试」。
 
   ⚠️ **不放常驻扫码入口**：空态自带主行动，非空时用户回首页 tab。
-  ⚠️ 卡片只声明 active / history 两个变体；主行动的事件由页面接线，
+  ⚠️ 卡片声明 active / arrears / history 三个变体；主行动的事件由页面接线，
      本页不画支付界面（已存入 / 已超时打开共享 `pickup-sheet`）。
+  ⚠️ **待付组的卡片挂 `bind:action`，主行动词由本页给**（`primary-action="{{ settleActionLabel }}"`，
+     值来自 `SETTLE_COPY.action`）：物已交付，「取件」只会 3002；而「这一行该不该结清」是本页
+     用 `utils/order-amounts.ts` 判过的派生视图，卡片不自己推断（#84）。
+  ⚠️ `id="order-list-arrears"` 是「去待付组」的滚动目标，页面里的选择器常量必须与它逐字一致。
 -->
 <navigation-bar title="{{ title }}" back="{{false}}"></navigation-bar>
 
@@ -51,6 +55,37 @@
             bind:action="onCardAction"
           />
         </view>
+      </view>
+
+      <view wx:if="{{ showArrearsGroup }}" id="order-list-arrears" class="order-list__group">
+        <view class="order-list__group-title">{{ arrearsGroupTitle }}</view>
+        <!--
+          待付汇总条 —— 「待付 N 笔 · ¥X」，两个数都来自 13.25 的服务端事实。
+          ⚠️ 拿不到汇总（请求失败）时这一条不渲染，但组与卡片照常（金额在每张卡上）。
+        -->
+        <view wx:if="{{ showArrearsSummary }}" class="order-list__summary">{{ arrearsSummaryText }}</view>
+        <view class="order-list__cards">
+          <!--
+            待付行：主行动位是「结清」（#84）。词由本页给（`settleActionLabel`）——
+            卡片不从 `status` 推断，它拿不到「这行在待付组」那个派生判定。
+            ⚠️ 这里没有「取件」：物已交付，`/pickup` 只会返 3002。
+          -->
+          <order-card
+            wx:for="{{ arrearsOrders }}"
+            wx:key="id"
+            order="{{ item }}"
+            variant="arrears"
+            primary-action="{{ settleActionLabel }}"
+            bind:tap="onCardTap"
+            bind:action="onCardAction"
+          />
+        </view>
+        <button
+          wx:if="{{ showMoreArrears }}"
+          class="order-list__more"
+          hover-class="order-list__more_active"
+          bindtap="onMoreArrears"
+        >{{ moreArrearsLabel }}</button>
       </view>
 
       <view wx:if="{{ showHistoryGroup }}" class="order-list__group">

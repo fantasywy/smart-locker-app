@@ -1,0 +1,15 @@
+diff --git a/lib/common/version.js b/lib/common/version.js
+index 59370086a4e7a23fa9df09058cdd71dc8607d772..1008956b6d64448bf5cee01eff7c51743a35f6b6 100644
+--- a/lib/common/version.js
++++ b/lib/common/version.js
+@@ -4,7 +4,9 @@ exports.canIUseGetUserProfile = exports.canIUseCanvas2d = exports.canIUseNextTic
+ var systemInfo;
+ function getSystemInfoSync() {
+     if (systemInfo == null) {
+-        systemInfo = wx.getSystemInfoSync();
++        // wx.getSystemInfoSync() 自基础库 2.20.1 起废弃；用拆分后的新接口合成同一份信息。
++        // 本项目基础库为 2.32.3，不再保留旧接口兜底。
++        systemInfo = Object.assign({}, wx.getWindowInfo(), wx.getDeviceInfo(), wx.getAppBaseInfo());
+     }
+     return systemInfo;
+ }

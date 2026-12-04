@@ -42,6 +42,10 @@ import {
   RESERVATION_STATUS_LABELS,
   SCORE_LOGS_COPY,
   NEARBY_COPY,
+  ARREARS_COPY,
+  SETTLE_COPY,
+  SETTLE_MESSAGE_PROBE,
+  ARREARS_GATE_COPY,
 } from '../../miniprogram/startup/copy'
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -174,6 +178,18 @@ const USER_VISIBLE_COPY_LITERALS: readonly string[] = [
   // ⚠️ `ORDER_LIST_COPY` —— `#66` 新增的导出。组标题 / 进行中「还有更多」/
   // 首屏失败与加载更多失败都是用户可见的字；漏加一次，列表页里写字面量就会一路绿灯。
   ...flattenCopy(ORDER_LIST_COPY),
+  // ⚠️ `ARREARS_COPY` —— `#83` 新增的导出。待付组的组标题、汇总条模板
+  // 与「还有更多待付订单」都是用户可见的字；漏加一次，订单列表或首页的
+  // 待付提示条里写字面量就会一路绿灯。
+  ...flattenCopy(ARREARS_COPY),
+  // ⚠️ `SETTLE_COPY` —— `#84` 新增的导出。「结清」与「已结清」是待付组行内与
+  // 详情底栏共用的两个词；漏加一次，两个页面里写字面量就会一路绿灯
+  // （而这两个词恰好是协议判据的锚点，更不该长出第二个家）。
+  ...flattenCopy(SETTLE_COPY),
+  // ⚠️ `ARREARS_GATE_COPY` —— `#85` 新增的导出。「你有 N 笔待付，请先结清」的
+  // 两个变体与「去结清」都是用户可见的字；漏加一次，三个接入点里写字面量就会一路绿灯
+  // （而这句话必须与「受限」那句一眼分开，抄错一个字就是两件事混成一件）。
+  ...flattenCopy(ARREARS_GATE_COPY),
   // ⚠️ `RESERVATION_STATUS_LABELS` / `RESERVATION_LIST_COPY` / `RESERVATION_CREATE_COPY`
   // —— `#70` 新增的导出。五个预约状态标签、两个二次确认、爽约 / 失效归因与
   // 创建页的分组标题 / 校验句全部是用户可见的字；漏加一次，预约两页里写字面量
@@ -602,16 +618,29 @@ describe('#57 全局禁用词与等待页判断字段（spec §14.4 / §15）', 
     ).toEqual([])
   })
 
-  it('⚠️ `paid` / `openCommandIssued` 零引用（DTO 除外）—— 页面不得拿它们判态', () => {
+  it('⚠️ `paid` / `openCommandIssued` 零引用（DTO 与欠费读模型除外）—— 页面不得拿它们判态', () => {
     // 支付成功 ≠ 订单完成：结算由关门事件驱动。等待页只能从
     // `status` / `startAt` / `endAt` / `payAmount` 派生状态；`paid` 与
     // `openCommandIssued` 即使返回，也不证明门开没开、更不证明订单已结束。
-    // ⇒ 这两个字段只允许存在于 `types/` 的 DTO 声明里（契约形状），任何页面 /
-    //    组件 / api 代码引用它们都是把「支付回执」当成了「订单终局」。
+    //
+    // ⚠️⚠️ **`paid` 在契约里有两种含义，这条守卫只放行第二种**（#83 裁定 ②）：
+    //   • `13.11` / `13.24` 响应里的 `AppPayVO.paid` —— **支付回执**。它证明不了
+    //     物理世界发生了什么，页面 / 组件 / api 引用它仍然一律违规；
+    //   • `13.8` / `13.9` 订单行里的 `paid` —— **欠费读模型**
+    //     （后端按 `unpaid == null ? null : unpaid == 0` 算好下发）。它必须有人读，
+    //     否则「待付组」就只能靠猜。
+    //
+    // ⇒ 允许清单 = `miniprogram/types/`（DTO 声明）+ **一个** helper 文件
+    //   （`utils/order-amounts.ts`，欠费口径的唯一家）。**不放宽成目录**：
+    //   `utils/` 里出现第二处读 `paid`，就说明欠费判定长出了第二个家。
+    // ⇒ 页面 / 组件 / `api/` 一律不碰 `paid`：它们问 helper「这张单在待付组吗」，
+    //   而不是自己拿一个布尔去判门开没开、订单终局。
     const offenders: string[] = []
     const allowedPrefix = join(miniprogramDir, 'types') + '/'
+    const allowedFiles = [join(miniprogramDir, 'utils', 'order-amounts.ts')]
     for (const file of allSources()) {
       if (file.startsWith(allowedPrefix)) continue
+      if (allowedFiles.includes(file)) continue
       const code = stripComments(readFileSync(file, 'utf8'))
       for (const field of ['paid', 'openCommandIssued']) {
         const pattern = new RegExp(`\\b${field}\\b`)
@@ -647,6 +676,28 @@ describe('文案的「同一个值只有一个家」', () => {
     }
   })
 
+  it('⚠️ 结清的**探针**与 **toast 文案**是两个常量，且探针只有一个家（B7）', () => {
+    // 判据曾是 `message.includes(SETTLE_COPY.success)` —— 界面文案成了协议：
+    // 给 toast 润个色就把「重复结清」重新归类成失败。
+    // ⇒ 探针是服务端那句话（协议），success 是给人看的那句话（文案），各管一件事。
+    expect(SETTLE_MESSAGE_PROBE).toBe('已结清，无待付金额')
+    expect(SETTLE_COPY.success).toBe('已结清')
+    expect(SETTLE_MESSAGE_PROBE).not.toBe(SETTLE_COPY.success)
+
+    // 探针的完整字面量只许出现在 `copy.ts`（它的家）；别处只能按引用取值。
+    const home = rel(join(startupDir, 'copy.ts'))
+    const offenders = collect(miniprogramDir, ['.ts', '.wxml', '.js'])
+      .filter((file) => file !== join(startupDir, 'copy.ts'))
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes(SETTLE_MESSAGE_PROBE))
+      .map(rel)
+
+    expect(
+      offenders,
+      `探针「${SETTLE_MESSAGE_PROBE}」出现在这些文件里 —— 它只能有一个家（${home}）：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([])
+  })
+
   it('⚠️ 确认弹窗的「取消」不再被任何表重新抄一遍', () => {
     // `CONFIRM_COPY.cancel` 是那几个中性取消按钮的唯一家：资料弹层 / 取件确认弹层 /
     // 重新开门弹窗 / 城市选择器都引用它。判据取源码里的赋值形态 ——
@@ -656,5 +707,94 @@ describe('文案的「同一个值只有一个家」', () => {
     // 恰好一次 —— 就是 `CONFIRM_COPY` 自己的定义；第二处只允许写成对它的引用。
     const typed = source.match(/(cancel|Cancel):\s*'取消'/g) ?? []
     expect(typed, `「取消」被抄了 ${typed.length} 次`).toHaveLength(1)
+  })
+})
+
+describe('#85 有欠费拦新单 · 只有一个判定点，且取件永不被拦', () => {
+  it('⚠️ `5005` 只在 `utils/arrears-gate.ts` 出现 —— 三处接入点共用同一个判定', () => {
+    // `5005` 会在三处返回（新建订单 / 创建预约 / 开始使用预约）。若每个页面各写一遍
+    // `error.code === 5005`，三处就会各自漂移（改一处漏两处，而症状是「只有柜机页认得出
+    // 欠费」这种几乎测不出来的不一致）。⇒ 判据取「码字面量的出现文件数」：
+    // 恰好一个，就是那个唯一家。
+    //
+    // ⚠️ 判据读**剥注释后**的源码：本文件与各页的注释里讨论 `5005` 是必要的契约说明。
+    const home = rel(join(miniprogramDir, 'utils', 'arrears-gate.ts'))
+    const offenders = collect(miniprogramDir, ['.ts', '.wxml', '.js'])
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes('5005'))
+      .map(rel)
+
+    expect(
+      offenders,
+      `「5005」出现在这些文件里 —— 它只能有一处判定（${home}）：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([home])
+  })
+
+  it('⚠️ 取件链路（取件层 / 等待页 / 订单端点搬运层）里没有欠费闸门 —— 钱不挡物', () => {
+    // 「有欠费不挡取件，只挡新单」（#81 问题陈述 / ADR-0004 §6）。拿用户物品当抵押催收
+    // 的风险远大于那几十块钱，而 `5005` 也**不会**由 `/pickup` / `/settle` / 支付端点返回。
+    // ⇒ 这条守卫挡的是「顺手在取件链路上也接一下」——那种改动看起来一致，实际是在
+    // 把设计明确排除的耦合重新焊回去。
+    const chain = [
+      join(componentsDir, 'pickup-sheet', 'pickup-sheet.ts'),
+      join(pagesDir, 'waiting', 'waiting.ts'),
+      join(miniprogramDir, 'api', 'orders.ts'),
+    ]
+    const banned = ['5005', 'isArrearsBlocked', 'presentArrearsGate', 'arrears-gate']
+    const offenders: string[] = []
+    for (const file of chain) {
+      const code = stripComments(readFileSync(file, 'utf8'))
+      for (const token of banned) {
+        if (code.includes(token)) offenders.push(`${rel(file)} → ${token}`)
+      }
+    }
+
+    expect(
+      offenders,
+      `取件链路上出现了欠费拦截 —— 取件永不被 5005 拦，这条链路里不该有它的任何处理：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([])
+  })
+
+  it('⚠️ 三处页面不自己查待付汇总 —— 前端预查会让「能不能下单」出现两个真值', () => {
+    // ADR-0004 §6 的否决项之一：预查汇总再置灰，过期缓存会制造「明明没欠费却点不动」。
+    // ⇒ 页面不 import `getArrears`（汇总只在 `5005` 之后由 `utils/arrears-gate.ts` 取），
+    // 也就不存在任何「点击前按欠费置灰」的输入。
+    const surfaces = [
+      join(pagesDir, 'locker', 'locker.ts'),
+      join(pagesDir, 'reservation-create', 'reservation-create.ts'),
+      join(pagesDir, 'reservation-list', 'reservation-list.ts'),
+    ]
+    const offenders = surfaces
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes('getArrears'))
+      .map(rel)
+
+    expect(
+      offenders,
+      `以下页面自己查了待付汇总 —— 能否下单只由 5005 裁决，前端不预查：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([])
+  })
+})
+
+describe('#81 B6 「同一个码」只有一个家', () => {
+  it('⚠️ `3002` 只在 `utils/order-codes.ts` 出现 —— 四个接入点共用同一个常量', () => {
+    // `3002` 在四个端点上语义不同（13.10 取消 / 13.23 取件 / 13.24 结清），
+    // 而 C 端有四处在认它（取件层 / 等待页 / 详情页 / 结清适配层）。
+    // 每处各写一个 `const ORDER_STATE_CHANGED = 3002` 时，「这个码在这条链路上
+    // 意味着什么」会随各自注释漂移成四个版本 —— 收进一个模块，说明只写一次。
+    //
+    // ⚠️ 判据读**剥注释后**的源码：注释里讨论这个码是必要的契约说明
+    //    （本文件自己就讨论了很多次）。
+    const home = rel(join(miniprogramDir, 'utils', 'order-codes.ts'))
+    const offenders = collect(miniprogramDir, ['.ts', '.wxml', '.js'])
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes('3002'))
+      .map(rel)
+
+    expect(
+      offenders,
+      `「3002」出现在这些文件里 —— 它只能有一个家（${home}）：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([home])
   })
 })

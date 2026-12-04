@@ -4,6 +4,7 @@
     "icon": "/components/icon/icon",
     "cell-card": "/components/cell-card/cell-card",
     "van-button": "@vant/weapp/button/index",
-    "van-popup": "@vant/weapp/popup/index"
+    "van-popup": "@vant/weapp/popup/index",
+    "van-dialog": "@vant/weapp/dialog/index"
   }
 }

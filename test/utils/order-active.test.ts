@@ -26,6 +26,9 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     payAmount: null,
     estimatedAmount: null,
     pickupCode: null,
+    // `13.8` 的欠费读模型（ADR-0004 背景 4）—— 默认「没有欠费信息」。
+    unpaid: null,
+    paid: null,
     ...overrides,
   }
 }
@@ -72,5 +75,27 @@ describe('#67 进行中订单 · 判定与排序', () => {
       ],
     )
     expect(merged.map((item) => item.id)).toEqual([1])
+  })
+
+  it('⚠️ 待付单不进进行中：`status=2` ∧ `endAt` 有值 ∧ 未收 > 0 的那张单两侧同口径（A3）', () => {
+    // 取件关门之后 `endAt` 就有值，而 `status` 可能仍是 `2` —— 物已在用户手上，
+    // 这张单属于**待付组**。列表早就把它从进行中剔掉了（`isArrearsOrder`），
+    // 首页若还按 `isActiveOrder` 收下它，同一张单会在两个页面上分组不同。
+    const pickedStillOpen = order({
+      id: 43,
+      status: 2,
+      startAt: '2026-10-23T08:00:00+08:00',
+      endAt: '2026-10-23T09:30:00+08:00',
+      unpaid: 1200,
+      paid: false,
+    })
+    const merged = mergeActiveOrders(
+      [pickedStillOpen, order({ id: 10, status: 2, startAt: '2026-10-23T09:00:00+08:00' })],
+      [],
+    )
+
+    expect(merged.map((item) => item.id)).toEqual([10])
+    // 谓词本身不变 —— 剔除只发生在**进行中这一组的合并**里（口径归 `order-amounts.ts`）。
+    expect(isActiveOrder(pickedStillOpen)).toBe(true)
   })
 })

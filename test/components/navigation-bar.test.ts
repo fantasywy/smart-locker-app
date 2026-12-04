@@ -241,7 +241,7 @@ describe('#59 navigation-bar · 胶囊避让几何', () => {
 
   it('⚠️ attached 用胶囊实测位置预留右侧宽度（px，与 Vant 同一坐标系）', async () => {
     const wxStub = installWxStub()
-    wxStub.getSystemInfoSync.mockReturnValue({ windowWidth: 375, statusBarHeight: 20, platform: 'ios' })
+    wxStub.getWindowInfo.mockReturnValue({ windowWidth: 375 })
     wxStub.getMenuButtonBoundingClientRect.mockReturnValue({
       left: 278,
       right: 365,

@@ -220,6 +220,48 @@ page {
 }
 
 // ---------------------------------------------------------------------------
+// 待付提示条（#83）
+// ---------------------------------------------------------------------------
+// 与附近入口条同一行高（112rpx）与圆角，但底色取 primary tint：它是一条**待办**，
+// 不是一条指路；浅底上的文字一律 main（token 注释：primary-tint 上禁绿字）。
+// ⚠️ 不写 transition / animation / transform / opacity —— 按下只换底色。
+.home__arrears {
+  display: flex;
+  align-items: center;
+  gap: v.$spacing-md;
+  height: 112rpx;
+  padding: 0 v.$spacing-lg;
+  background: v.$color-primary-tint;
+  border: 1px solid v.$color-border;
+  border-radius: v.$radius-card;
+  box-sizing: border-box;
+}
+
+.home__arrears-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: 50%;
+  background: v.$color-bg-card;
+  flex-shrink: 0;
+}
+
+.home__arrears-label {
+  flex: 1;
+  min-width: 0;
+  color: v.$color-text-main;
+  font-size: v.$font-size-body;
+  font-weight: v.$font-weight-medium;
+  line-height: 1.5;
+}
+
+.home__arrears_active {
+  background: v.$color-bg-card;
+}
+
+// ---------------------------------------------------------------------------
 // 附近入口条（#72）
 // ---------------------------------------------------------------------------
 // 56px 白底行 = 112rpx；16px 圆角 / 16px 内边距；左侧 32px 浅绿圆 + map-pinned

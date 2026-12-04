@@ -299,9 +299,12 @@ describe('#20 首页：闸门接线（重试真的到达闸门、状态真的画
     // ⚠️ `#61` 起导航栏标题留空（不再从 `PAGE_TITLES` 绑定），首页 data 里的
     // wordmark / tagline / scanLabel 是**文案**，不是错误对象；
     // 本断言的判据仍是「没有任何一项来自 `UnifiedError`」。
+    // ⚠️ `#83` 起多了 `showArrearsHint` / `arrearsHint` 两项：待付提示条的显隐与
+    // 那一句话（来自 `13.25` 的两个数），同样不是错误对象。
     expect(Object.keys(page.data).sort()).toEqual(
       [
         'activeOrders',
+        'arrearsHint',
         'homeOrders',
         'nearbyLabel',
         'orderCount',
@@ -311,6 +314,7 @@ describe('#20 首页：闸门接线（重试真的到达闸门、状态真的画
         'ordersTitle',
         'phase',
         'scanLabel',
+        'showArrearsHint',
         'showOrders',
         'showOrdersTitle',
         'showViewAll',

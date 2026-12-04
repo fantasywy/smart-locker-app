@@ -141,11 +141,19 @@ export interface WxMenuButtonRect {
   height: number
 }
 
-/** `wx.getSystemInfoSync()` —— 只列导航栏用到的字段。 */
-export interface WxSystemInfo {
+/** `wx.getWindowInfo()` —— 只列导航栏用到的字段。 */
+export interface WxWindowInfo {
   windowWidth: number
-  statusBarHeight: number
+}
+
+/** `wx.getDeviceInfo()` —— 只列 Vant 系统信息合成用到的字段。 */
+export interface WxDeviceInfo {
   platform: string
+}
+
+/** `wx.getAppBaseInfo()` —— 只列 Vant 系统信息合成用到的字段。 */
+export interface WxAppBaseInfo {
+  SDKVersion: string
 }
 
 /** `wx.scanCode` 的 options —— 通道 B。 */
@@ -417,7 +425,9 @@ export interface WxStub {
   openLocation: Mock<(options: WxOpenLocationOptions) => void>
   getSetting: Mock<(options?: WxSettingOptions) => void>
   openSetting: Mock<(options?: WxSettingOptions) => void>
-  getSystemInfoSync: Mock<() => WxSystemInfo>
+  getWindowInfo: Mock<() => WxWindowInfo>
+  getDeviceInfo: Mock<() => WxDeviceInfo>
+  getAppBaseInfo: Mock<() => WxAppBaseInfo>
   getMenuButtonBoundingClientRect: Mock<() => WxMenuButtonRect>
   showModal: Mock<(options: WxShowModalOptions) => void>
   showToast: Mock<(options: WxShowToastOptions) => void>
@@ -560,7 +570,13 @@ export function installWxStub(): InstalledWxStub {
     openSetting: unstubbed<[WxSettingOptions | undefined]>('openSetting'),
     // 导航栏 attached 的胶囊几何来源 —— 与其它 API 一样「未编排即失败」，
     // 免得几何算成 0 还静默通过（标题会压到胶囊底下）。
-    getSystemInfoSync: unstubbed<[]>('getSystemInfoSync'),
+    //
+    // ⚠️ 这里**故意不提供** `wx.getSystemInfoSync`：它自基础库 2.20.1 起已废弃，
+    // 仓库里任何一处再调用它都应该在测试里直接现形（未定义而抛错），
+    // 而不是靠一条「别用」的注释。
+    getWindowInfo: unstubbed<[]>('getWindowInfo'),
+    getDeviceInfo: unstubbed<[]>('getDeviceInfo'),
+    getAppBaseInfo: unstubbed<[]>('getAppBaseInfo'),
     getMenuButtonBoundingClientRect: unstubbed<[]>('getMenuButtonBoundingClientRect'),
     // ⚠️ 这两个是**故意**未编排即失败的，与上面几个的方向相反：
     // 它们的正确用量是**零次**（柜机不可用与余位 0 是**正常响应**，

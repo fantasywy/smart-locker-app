@@ -246,15 +246,15 @@ describe('#17 类型层：只写契约有的东西（规则落在源码上）', 
     // 逐条核对：本模块注释里出现的**每一处** `(:行号)` 引用都必须指向它声称的内容。
     // 左列是注释里的引用写法，右列是「该区间里必须出现的关键词」。
     const citations: readonly { label: string; from: number; to: number; mustContain: string }[] = [
-      { label: '§1.4.2 access 2h / refresh 30 天', from: 62, to: 66, mustContain: 'refreshToken 默认 **30 天**' },
-      { label: '§13 认证总则', from: 1053, to: 1053, mustContain: '除 13.1/13.2 外均需' },
-      { label: '§13.1 请求体', from: 1057, to: 1063, mustContain: 'nickname/phone` 可选' },
-      { label: '§13.1 响应 data', from: 1065, to: 1075, mustContain: '"refreshToken": "yyyy"' },
-      { label: '§13.1 user 行（nickname/avatar/phone 可空）', from: 1070, to: 1070, mustContain: '"user": { "id": 88, "nickname"' },
-      { label: '§13.1 规则（黑名单允许登录）', from: 1075, to: 1075, mustContain: '黑名单用户允许登录' },
-      { label: '§13.2 刷新', from: 1079, to: 1079, mustContain: 'X-Refresh-Token' },
-      { label: '§13.2 响应形状（无 refreshToken）', from: 1079, to: 1079, mustContain: '"expiresIn": 7200' },
-      { label: '§15 错误码 8001', from: 1517, to: 1517, mustContain: '8001' },
+      { label: '§1.4.2 access 2h / refresh 30 天', from: 67, to: 67, mustContain: 'refreshToken 默认 **30 天**' },
+      { label: '§13 认证总则', from: 1434, to: 1434, mustContain: '除 13.1/13.2 外均需' },
+      { label: '§13.1 请求体', from: 1438, to: 1444, mustContain: 'nickname/phone` 可选' },
+      { label: '§13.1 响应 data', from: 1446, to: 1456, mustContain: '"refreshToken": "yyyy"' },
+      { label: '§13.1 user 行（nickname/avatar/phone 可空）', from: 1451, to: 1451, mustContain: '"user": { "id": 88, "nickname"' },
+      { label: '§13.1 规则（黑名单允许登录）', from: 1456, to: 1456, mustContain: '黑名单用户允许登录' },
+      { label: '§13.2 刷新', from: 1460, to: 1460, mustContain: 'X-Refresh-Token' },
+      { label: '§13.2 响应形状（无 refreshToken）', from: 1460, to: 1460, mustContain: '"expiresIn": 7200' },
+      { label: '§15 错误码 8001', from: 2205, to: 2205, mustContain: '8001' },
     ]
 
     for (const { label, from, to, mustContain } of citations) {
@@ -270,7 +270,7 @@ describe('#17 类型层：只写契约有的东西（规则落在源码上）', 
     // ⚠️ 不能直接对整行取反：那一行同时描述**请求头** `X-Refresh-Token: <refreshToken>`
     // （是 refresh 的**入参**，必须出现）和**响应** `{ accessToken, expiresIn }`。
     // 取反必须只落在响应那段上，否则这条守卫会因为请求头里的同名变量误报。
-    const refreshLine = slice(1079, 1079)
+    const refreshLine = slice(1460, 1460)
     const responseShape = refreshLine.slice(refreshLine.indexOf('响应 `data`'))
     expect(responseShape, '§13.2 的响应描述没找到 —— 契约源结构变了，本守卫需重新对齐').not.toBe('')
     expect(

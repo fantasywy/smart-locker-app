@@ -28,6 +28,7 @@ import {
   PROFILE_COPY,
   RESERVATION_LIST_COPY,
 } from '../../startup/copy'
+import { isArrearsBlocked, presentArrearsGate } from '../../utils/arrears-gate'
 import { formatReservationRange } from '../../utils/datetime'
 import { confirm, showToast } from '../../utils/feedback'
 import {
@@ -332,6 +333,13 @@ async function startUse(page: ReservationListInstance, id: number): Promise<void
       // 窗口外 / 状态已变：**动作点提示 + 刷新**，不猜分钟、不置灰。
       showToast(RESERVATION_LIST_COPY.windowRejected)
       await loadFirst(page, true)
+      return
+    }
+    // ⚠️ 有欠费（`5005`）：动作点先弹带笔数的出口；用户没去结清就留一句 toast
+    // （本页失败的动作点形态）。预约本身没变 ⇒ 不重拉列表、不置灰。
+    if (isArrearsBlocked(result.error)) {
+      const gate = await presentArrearsGate()
+      if (!gate.settleRequested) showToast(gate.message)
       return
     }
     showToast(failureMessageOf(result.error))

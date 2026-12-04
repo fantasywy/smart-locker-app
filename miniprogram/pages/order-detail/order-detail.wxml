@@ -12,8 +12,8 @@
   支付记录），测试按 DOM 顺序钉住；不要在中间插一块「提示」把顺序打乱。
 
   ⚠️ 底栏只在**有真实 CTA** 时出现（待存入 → 继续等待关门；已存入 / 已超时 →
-  取件开门）。后者打开共享的 `pickup-sheet`（#65），本页**不画支付界面**：
-  支付取件请求与状态机都在组件里，成功后只由本页决定 `redirectTo` 等待页。
+  开门取件）。后者打开共享的 `pickup-sheet`（#65），本页**不画支付界面**：
+  取件请求与状态机都在组件里，成功后只由本页决定 `redirectTo` 等待页。
 -->
 <navigation-bar title="{{ title }}" back="{{true}}"></navigation-bar>
 
@@ -67,7 +67,7 @@
       </view>
     </view>
 
-    <!-- ④ 费用：未支付只有参考金额 + 说明；已支付才画明细。 -->
+    <!-- ④ 费用：金额位同一时刻只有一种说法（参考金额 / 本次应收 / 待付 / 实付）。 -->
     <view wx:if="{{ showFee }}" class="detail__fee">
       <block wx:if="{{ showFeeDetail }}">
         <view
@@ -87,6 +87,14 @@
         <view wx:if="{{ showReference }}" class="detail__fee-row">
           <text class="detail__fee-label">{{ referenceLabel }}</text>
           <text class="detail__fee-value">{{ referenceAmount }}</text>
+        </view>
+        <view wx:if="{{ showReceivable }}" class="detail__fee-row">
+          <text class="detail__fee-label">{{ receivableLabel }}</text>
+          <text class="detail__fee-value">{{ receivableAmount }}</text>
+        </view>
+        <view wx:if="{{ showUnpaid }}" class="detail__fee-row">
+          <text class="detail__fee-label">{{ unpaidLabel }}</text>
+          <text class="detail__fee-value">{{ unpaidAmount }}</text>
         </view>
         <view wx:if="{{ referenceNote }}" class="detail__fee-note">{{ referenceNote }}</view>
       </block>
@@ -136,13 +144,20 @@
   bind:refresh="onPickupRefresh"
 />
 
-<!-- 进行中的固定行动条：只有真实 CTA 才出现（待存入 / 已存入 / 已超时）。 -->
+<!--
+  固定行动条：只有真实 CTA 才出现（待存入 / 已存入 / 已超时 / 待付），
+  外加**取件死路**这一类（未定价的超时单）：底栏仍出现，但**不画按钮**，
+  只放一句人工处理 —— 那种单再点一次也只会拿到同一个 `3002`。
+  待付单的主按钮是「结清」—— 它**不开门**，成功后就地刷新，这条随之消失。
+-->
 <view wx:if="{{ phase === 'ready' && showActionBar }}" class="detail__bar">
   <button
+    wx:if="{{ showPrimaryAction }}"
     class="detail__bar-primary"
     hover-class="detail__bar-primary_active"
     bindtap="onPrimaryAction"
   >{{ primaryActionLabel }}</button>
+  <view wx:if="{{ showActionHint }}" class="detail__bar-hint">{{ actionHint }}</view>
   <button
     wx:if="{{ showCancel }}"
     class="detail__bar-cancel"

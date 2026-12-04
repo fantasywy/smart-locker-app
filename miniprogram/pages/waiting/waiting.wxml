@@ -72,7 +72,7 @@
       <view class="terminal__code-value">{{ pickupCode }}</view>
     </view>
 
-    <!-- 金额块：只有终局的实付 / 已付；非终局绝不出现。 -->
+    <!-- 金额块：终局的待付 / 实付 / 已付三选一；非终局绝不出现，实收为 0 不画。 -->
     <view wx:if="{{ showAmount }}" class="terminal__amount">
       <view class="terminal__amount-label">{{ amountLabel }}</view>
       <view class="terminal__amount-value">{{ amountText }}</view>

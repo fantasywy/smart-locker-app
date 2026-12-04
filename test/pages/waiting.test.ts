@@ -23,11 +23,12 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { installWxStub, jsonResponse } from '../helpers/wx'
+import { installWxStub, jsonResponse, networkFailure } from '../helpers/wx'
 import { requestsTo, respondInOrder, sentRequests } from '../helpers/http'
 import { deferred, installFakeTimers } from '../helpers/timers'
 import { BASE_URL } from '../../miniprogram/request/config'
 import {
+  ARREARS_COPY,
   ORDER_LIST_PATH,
   PAGE_TITLES,
   SCAN_COPY,
@@ -65,7 +66,7 @@ const waitingScss = (): string =>
 const ORDER_ID = 1001
 const DETAIL_URL = `${BASE_URL}/api/app/v1/orders/${ORDER_ID}`
 const CANCEL_URL = `${DETAIL_URL}/cancel`
-const PAY_URL = `${DETAIL_URL}/pay`
+const PICKUP_URL = `${DETAIL_URL}/pickup`
 
 /** 一份契约形状的 `13.9` 响应体 —— 默认是「存入等待」（status=2 / startAt=null）。 */
 function detailBody(orderOverrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -84,6 +85,8 @@ function detailBody(orderOverrides: Record<string, unknown> = {}): Record<string
         startAt: null,
         endAt: null,
         estimatedAmount: 1800,
+        unpaid: null,
+        paid: null,
         pickupCode: null,
         ...orderOverrides,
       },
@@ -105,13 +108,21 @@ function dropWaitingBody(overrides: Record<string, unknown> = {}): Record<string
   return detailBody({ status: 2, startAt: null, endAt: null, ...overrides })
 }
 
-/** 取件等待：`TIMEOUT` 单已付款，但关门事件还没到（endAt 为空）。 */
+/** 取件等待：`TIMEOUT` 单**已定价、未收 > 0**，但关门事件还没到（endAt 为空）。 */
 function pickupWaitingBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return detailBody({
     status: 4,
     startAt: '2025-04-01T09:00:00+08:00',
     endAt: null,
-    payAmount: 1800,
+    payAmount: null,
+    // ⚠️ 这一行**必须已定价**（`unpaid > 0`）：`unpaid` 为空（或 0）在服务端就是
+    // 取件死路（`13.23` 恒 `3002`），「重新开门」在那条路上本就不该出现
+    // （A1 复核，见 `utils/order-pricing.ts` 的 `requiresManualHandling`）。
+    // 从前这里写 `payAmount: 1800 / unpaid: null` —— 那是契约不可达态
+    // （付过款的 `TIMEOUT` 单 `unpaid` 是 `0`，而 `unpaid` 为空意味着还没定价）。
+    estimatedAmount: 9900,
+    unpaid: 2400,
+    paid: false,
     ...overrides,
   })
 }
@@ -121,18 +132,15 @@ function businessError(code: number): Record<string, unknown> {
   return { code, message: 'boom', data: null }
 }
 
-/** `13.11` 的成功回执 —— 页面不应读取 `paid` / `openCommandIssued`。 */
-function paySuccessBody(): Record<string, unknown> {
+/** `13.23` 取件的成功响应 —— 恰好四个字段，页面不应读取 `openCommandIssued`。 */
+function pickupSuccessBody(): Record<string, unknown> {
   return {
     code: 0,
     message: 'ok',
     data: {
-      payNo: 'P20250401001',
-      payAmount: 1800,
-      channel: 1,
-      paidAt: '2025-04-01T10:35:00+08:00',
       orderStatus: 4,
-      paid: true,
+      receivable: 2400,
+      unpaid: 600,
       openCommandIssued: true,
     },
   }
@@ -569,6 +577,55 @@ describe('#63 等待页 · 九种落点', () => {
       showAmount: true,
     },
     {
+      name: '已完成取件 + 待付（已交付但仍欠钱，不是一个空白）',
+      body: detailBody({
+        status: 3,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: '2025-04-01T10:30:00+08:00',
+        payAmount: null,
+        unpaid: 3600,
+        paid: false,
+      }),
+      phase: 'picked',
+      title: WAITING_PAGE_COPY.pickedTitle,
+      hint: '',
+      amountLabel: ARREARS_COPY.term,
+      amountText: '¥36.00',
+      showAmount: true,
+    },
+    {
+      name: '超时结束 + 待付（已交付但仍欠钱）',
+      body: detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: '2025-04-01T10:30:00+08:00',
+        payAmount: null,
+        unpaid: 2400,
+        paid: false,
+      }),
+      phase: 'timeoutEnd',
+      title: WAITING_PAGE_COPY.pickedTitle,
+      chip: WAITING_PAGE_COPY.timeoutChip,
+      amountLabel: ARREARS_COPY.term,
+      amountText: '¥24.00',
+      showAmount: true,
+    },
+    {
+      name: '已完成取件 + 实收为 0（不画「实付 ¥0.00」）',
+      body: detailBody({
+        status: 3,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: '2025-04-01T10:30:00+08:00',
+        payAmount: 0,
+        unpaid: null,
+        paid: true,
+      }),
+      phase: 'picked',
+      title: WAITING_PAGE_COPY.pickedTitle,
+      hint: '',
+      showAmount: false,
+    },
+    {
       name: '订单已取消',
       body: detailBody({ status: 7 }),
       phase: 'cancelled',
@@ -707,12 +764,12 @@ describe('#63 等待页 · 存入取消', () => {
 })
 
 describe('#63 等待页 · 取件停滞重新开门', () => {
-  it('⚠️ 二次确认后重发 13.11；成功 toast 并回到等待（重新开窗）', async () => {
+  it('⚠️ 二次确认后重发 13.23 取件端点（不是 13.11）；成功 toast 并回到等待（重新开窗）', async () => {
     const { wx, page, timers } = await enter(
       { orderId: String(ORDER_ID), mode: 'pickup' },
       [
         ...Array.from({ length: 21 }, () => pickupWaitingBody()),
-        paySuccessBody(),
+        pickupSuccessBody(),
         pickupWaitingBody(),
       ],
     )
@@ -730,14 +787,107 @@ describe('#63 等待页 · 取件停滞重新开门', () => {
       cancelText: WAITING_PAGE_COPY.reopenCancel,
       confirmText: WAITING_PAGE_COPY.reopenAction,
     })
-    const payRequests = sentRequests(wx.request).filter((request) => request.url === PAY_URL)
-    expect(payRequests).toHaveLength(1)
-    expect(payRequests[0]?.method).toBe('POST')
+    const pickupRequests = sentRequests(wx.request).filter((request) => request.url === PICKUP_URL)
+    expect(pickupRequests).toHaveLength(1)
+    expect(pickupRequests[0]?.method).toBe('POST')
+    // 取件链路零支付端点：重开也走同一个取件端点。
+    expect(sentRequests(wx.request).filter((request) => request.url.endsWith('/pay'))).toEqual([])
     expect(mocks.showToast).toHaveBeenCalledWith(WAITING_PAGE_COPY.reopenSuccess)
     expect(viewOf(page).phase).toBe('waiting')
 
     await tickPolls(timers, 1)
     expect(detailRequests(wx)).toHaveLength(22)
+  })
+
+  it('⚠️ 重新开门收到 3002 且这单已超时未取件 → 「需人工处理，请联系客服」，不提供重试', async () => {
+    const { wx, page, timers } = await enter(
+      { orderId: String(ORDER_ID), mode: 'pickup' },
+      [...Array.from({ length: 21 }, () => pickupWaitingBody()), businessError(3002)],
+    )
+    await tickPolls(timers, 20)
+    expect(viewOf(page).phase).toBe('stalled')
+    expect(viewOf(page).showReopen).toBe(true)
+
+    ;(page.onReopen as () => void)()
+    await timers.settle()
+
+    // 未定价的超时单在服务端是死路：如实说，并且把「重新开门」收掉。
+    expect(viewOf(page).phase).toBe('stalled')
+    expect(viewOf(page).stalledHint).toBe(WAITING_PAGE_COPY.reopenManualRequired)
+    expect(viewOf(page).showReopen).toBe(false)
+    expect(mocks.showToast).not.toHaveBeenCalledWith(WAITING_PAGE_COPY.reopenFailed)
+    expect(sentRequests(wx.request).filter((request) => request.url === PICKUP_URL)).toHaveLength(1)
+  })
+
+  it('⚠️ 未定价的超时单：进页就收口 —— stalled 也不给「重新开门」，零 `/pickup` 请求', async () => {
+    // AC #82「明确告知…不提供重试」的边界就是**这一次也不给**：从前只有撞到一次
+    // 必然 3002 的 `/pickup` 才把「重新开门」撤掉，用户因此仍能白吃一次必败请求。
+    // 现在 `13.9` 一回来就用同一判词（`requiresManualHandling`）收口。
+    const deadEnd = detailBody({
+      status: 4,
+      startAt: '2025-04-01T09:00:00+08:00',
+      endAt: null,
+      payAmount: null,
+      // 服务端仍在按 now() 现算 —— 未知 ≠ 零，它就是「应收未定价」。
+      estimatedAmount: 9900,
+      unpaid: null,
+      paid: null,
+    })
+    const { wx, page, timers } = await enter(
+      { orderId: String(ORDER_ID), mode: 'pickup' },
+      Array.from({ length: 21 }, () => deadEnd),
+    )
+
+    await tickPolls(timers, 20)
+
+    expect(viewOf(page).phase).toBe('stalled')
+    // 事前收口：按钮从一开始就不存在，不是点过一次才消失。
+    expect(viewOf(page).showReopen).toBe(false)
+    expect(viewOf(page).stalledHint).toBe(WAITING_PAGE_COPY.reopenManualRequired)
+    // 一次取件请求都没发过（连「撞一次」都不允许）。
+    expect(requestsTo(sentRequests(wx.request), PICKUP_URL)).toHaveLength(0)
+  })
+
+  it('⚠️ 未知态（从未成功读到 13.9）：仍可重新开门 —— 网络抖动不等于死路', async () => {
+    // 这条守的是上一条的边界：判据只来自**读到过**的 `13.9`。
+    // 20 次轮询全失败的未知态若被判成死路，一次网络抖动就会把「重新开门」收掉。
+    const { wx, page, timers } = await enter(
+      { orderId: String(ORDER_ID), mode: 'pickup' },
+      [
+        ...Array.from({ length: 21 }, () => networkFailure()),
+        pickupSuccessBody(),
+        ...Array.from({ length: 5 }, () => pickupWaitingBody()),
+      ],
+    )
+
+    await tickPolls(timers, 20)
+
+    expect(viewOf(page).phase).toBe('stalled')
+    expect(viewOf(page).showReopen).toBe(true)
+    expect(viewOf(page).stalledHint).toBe(WAITING_PAGE_COPY.stalledHint)
+
+    ;(page.onReopen as () => void)()
+    await timers.settle()
+
+    // 请求照发：未知态下「重新开门」是那条真实可用的路。
+    expect(requestsTo(sentRequests(wx.request), PICKUP_URL)).toHaveLength(1)
+  })
+
+  it('⚠️ 重新开门收到 3001（订单不存在）→ 直接进终局，不把它说成「没收到结果」', async () => {
+    const { wx, page, timers } = await enter(
+      { orderId: String(ORDER_ID), mode: 'pickup' },
+      [...Array.from({ length: 21 }, () => pickupWaitingBody()), businessError(3001)],
+    )
+    await tickPolls(timers, 20)
+    expect(viewOf(page).phase).toBe('stalled')
+
+    ;(page.onReopen as () => void)()
+    await timers.settle()
+
+    expect(viewOf(page).phase).toBe('missing')
+    expect(viewOf(page).terminalTitle).toBe(WAITING_PAGE_COPY.missingTitle)
+    expect(mocks.showToast).not.toHaveBeenCalledWith(WAITING_PAGE_COPY.reopenFailed)
+    expect(sentRequests(wx.request).filter((request) => request.url === PICKUP_URL)).toHaveLength(1)
   })
 
   it('⚠️ 重新开门失败 → toast「没收到结果，请稍后重试」，留在停滞', async () => {
@@ -754,7 +904,7 @@ describe('#63 等待页 · 取件停滞重新开门', () => {
     expect(mocks.showToast).toHaveBeenCalledWith(WAITING_PAGE_COPY.reopenFailed)
     expect(viewOf(page).phase).toBe('stalled')
     expect(viewOf(page).showReopen).toBe(true)
-    expect(sentRequests(wx.request).filter((request) => request.url === PAY_URL)).toHaveLength(1)
+    expect(sentRequests(wx.request).filter((request) => request.url === PICKUP_URL)).toHaveLength(1)
   })
 })
 
@@ -833,6 +983,10 @@ describe('#63 等待页 · 源码守卫', () => {
       expect(code, `waiting.ts 里出现了 ${api}`).not.toContain(api)
     }
     expect(code).not.toMatch(/\/\s*100\b/)
+  })
+
+  it('⚠️ 等待页零支付端点引用 —— 重新开门走取件端点，页面不再调 13.11', () => {
+    expect(waitingSource()).not.toContain('payOrder')
   })
 
   it('⚠️ 模板不出现分钟数 / 指令状态 / 进度条，且带反馈宿主', () => {
