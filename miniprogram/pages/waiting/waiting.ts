@@ -37,6 +37,10 @@
 //   • 取件停滞的「重新开门」二次确认后重发 `13.23` 取件端点（幂等，只重发开门指令、
 //     金额沿用已定格值）；成功 toast「已重新发出开门指令」并重新等待，失败「没收到结果，请稍后重试」。
 //     ⚠️ 它原来调的是 `13.11`（付了才开门）—— 留着会在用户重试时悄悄扣一笔钱。
+//   • **取件死路**（应收未定价的超时单，`requiresManualHandling`）：`13.9` 一回来就
+//     `reopenBlocked`，所以「重新开门」**从不出现**（不是撞一次必败的 `/pickup` 才收）。
+//     ⚠️ 判据只来自**读到过**的 `13.9`：20 次轮询全失败的未知态不判死路，
+//     否则一次网络抖动就会把「可重开」的出口收掉。
 
 import { cancelOrder, getOrderDetail, pickupOrder } from '../../api/orders'
 import type { OrderDetailOrder, OrderDetailResponse } from '../../types/orders'
@@ -50,6 +54,7 @@ import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatMoney } from '../../utils/money'
 import { arrearsAmountOf, settledAmountOf } from '../../utils/order-amounts'
 import { CODE_ORDER_STATE_CHANGED } from '../../utils/order-codes'
+import { requiresManualHandling } from '../../utils/order-pricing'
 import { isTimeoutAwaitingPickup, resolveOrderStatus } from '../../utils/order-status'
 import { scanToLocker } from '../../utils/scan-locker'
 
@@ -366,6 +371,14 @@ function renderDetail(
   const statusKey = resolveOrderStatus(order.status, order.startAt, order.endAt).key
   runtime.canCancel = statusKey === 'waitingDrop' && runtime.direction === 'drop'
   runtime.timeoutAwaitingPickup = isTimeoutAwaitingPickup(order)
+  // **进页就收口**（A1 复核）：读到过 `13.9` 且这单是取件死路（应收未定价的超时单）
+  // ⇒ 从这一刻起就没有「重新开门」这条路 —— 不靠撞一次必然 `3002` 的 `/pickup` 才知道。
+  // AC #82「不提供重试」的边界就是**这一次也不给**，而不是「撞过一次之后不再给」。
+  //
+  // ⚠️ 只有**读到过** `13.9` 才会走到这里：20 次轮询全失败的未知态（网络抖动）
+  // 不会把死路判成立，`reopenBlocked` 保持 false —— 那时「重新开门」仍是真实可用的路。
+  // ⚠️ 单向闩：一旦成立就一直收着（服务端 `3002` 是同一条路的确认，不是另一条信息）。
+  if (requiresManualHandling(order)) runtime.reopenBlocked = true
 
   if (statusKey === 'cancelled') {
     enterTerminal(page, {
