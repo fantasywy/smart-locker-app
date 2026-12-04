@@ -176,4 +176,10 @@
       >{{ confirmActionLabel }}</van-button>
     </view>
   </van-popup>
+
+  <!-- 反馈宿主：页面决定宿主在哪，页面本身不 import Vant 的 Toast / Dialog。
+       ⚠️ `5005` 的「去结清」弹窗走 `utils/feedback.ts` 的 `confirm()` ——
+       少了这个宿主，Vant 的 `selectComponent('#van-dialog')` 找不到组件，
+       弹窗会**静默不出现**（拦截就变成了一次什么都不发生的点击）。 -->
+  <van-dialog id="van-dialog" />
 </view>

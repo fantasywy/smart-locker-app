@@ -24,6 +24,7 @@ import { getLockerByCode } from '../../api/lockers'
 import { createOrder } from '../../api/orders'
 import type { CellAvailability, LockerByCode } from '../../types/lockers'
 import type { CellType } from '../../types/orders'
+import { isArrearsBlocked, presentArrearsGate } from '../../utils/arrears-gate'
 import { resolveLockerCode } from '../../utils/locker-code'
 import { LOCKER_PAGE_COPY, ORDER_LIST_PATH, PAGE_TITLES, RETRY_LABEL } from '../../startup/copy'
 import { RESERVATION_CREATE_PATH, WAITING_PATH } from '../../utils/routes'
@@ -502,6 +503,23 @@ Component<LockerPageData, Record<string, never>, LockerPageMethods, [], Record<s
       const result = await createOrder({ lockerId: locker.id, cellType: row.type })
 
       if (!result.ok) {
+        // ⚠️ 有欠费（`5005`，契约「存在未结清费用」）：**不是**禁用态、也不是本页
+        // 能预判的事 —— 服务端在这才第一次说。先把飞行态收干净（CTA 立刻回到可点），
+        // 再弹带笔数的出口；页内红字用弹窗里同一句话，读到的是同一件事。
+        if (isArrearsBlocked(result.error)) {
+          page.setData({
+            submitting: false,
+            submitError: '',
+            confirmVisible: false,
+            confirmOverlayClosable: true,
+          })
+          page.applyBar?.()
+
+          const gate = await presentArrearsGate()
+          page.setData({ submitError: gate.message })
+          return
+        }
+
         // ⚠️ 失败就地解释、保留选择、不跳转。4004 / 8002 的含义恰好就是
         // 页面上的两句置灰原因；其余归「下单失败，请重试」。
         const submitError =

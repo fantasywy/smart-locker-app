@@ -34,6 +34,7 @@ import {
   PROFILE_COPY,
   RESERVATION_CREATE_COPY,
 } from '../../startup/copy'
+import { isArrearsBlocked, presentArrearsGate } from '../../utils/arrears-gate'
 import { RESERVATION_LIST_PATH } from '../../utils/routes'
 
 /** 四个格口档位 —— 数字码 1–4（与 `13.12` 的 `cellType` 同一值域）。 */
@@ -239,6 +240,15 @@ async function submit(page: ReservationCreateInstance): Promise<void> {
   page.setData({ submitting: false })
 
   if (!result.ok) {
+    // ⚠️ 有欠费（`5005`）：弹窗带笔数 + 「去结清」，页内红字用同一句话。
+    // 与「受限」（`PROFILE_COPY.restrictedBody`，账号级）**是两件事**：
+    // 这里只是这一笔校验没过，结清后立刻能继续（#85 / ADR-0004 §6）。
+    if (isArrearsBlocked(result.error)) {
+      const gate = await presentArrearsGate()
+      page.setData({ submitError: gate.message })
+      return
+    }
+
     // 失败在动作点就地解释：不清空选择、不跳转、不弹 toast。
     page.setData({ submitError: failureTextOf(result.error) })
     return
