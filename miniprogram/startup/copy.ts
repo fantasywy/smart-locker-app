@@ -185,8 +185,11 @@ export const ARREARS_COPY = {
    *
    * ⚠️ `{count}` 来自 `13.25` 的 `orderCount`、`{amount}` 来自 `formatMoney(totalUnpaid)`；
    * 两个数都是**服务端的事实**，不按已加载的行自己数（待付查询是分页的）。
-   * ⚠️ 首页提示条用的是同一句（`HOME_PAGE_COPY.arrearsHint` 按引用取值），
-   * 不另写一遍 —— 否则列表与首页会对同一笔债给出两种写法。
+   * ⚠️ 它**只用在一个地方**：`utils/order-amounts.ts` 的 `arrearsSummaryOf()` 把两个数
+   * 填进去，订单列表的待付组汇总条与首页提示条都吃那个成品串 —— 两屏因此不可能
+   * 对同一笔债给出两种写法。
+   * ⚠️ 不另设「首页版本 / 列表版本」两项常量：那两个名字曾经存在却没有读取方，
+   * 留着只会让下一次改动以为「改那边就够」（B8）。
    */
   summary: '待付 {count} 笔 · {amount}',
 
@@ -295,14 +298,6 @@ export const HOME_PAGE_COPY = {
    * `N > 2` 时渲染。把数字拼进字符串的动作在页面里做，wxml 不写字面量。
    */
   viewAll: '查看全部 {count} 个',
-
-  /**
-   * 待付提示条 —— 与订单列表待付组的汇总条**同一句**（按引用取值）。
-   *
-   * ⚠️ **没有欠费时整条不存在**（ADR-0004 §5）：没有债务的提醒会在第三次被无视，
-   * 然后连有债务的那一次也一起被无视。点击进订单列表的待付组。
-   */
-  arrearsHint: ARREARS_COPY.summary,
 
   /** 订单区首屏失败标题 —— 逐字「订单加载失败」。 */
   ordersLoadFailed: '订单加载失败',
@@ -1414,13 +1409,6 @@ export const ORDER_LIST_COPY = {
 
   /** 待付组还有下一页时的底部入口 —— 引用待付表（同一个句式只写一次）。 */
   moreArrears: ARREARS_COPY.more,
-
-  /**
-   * 待付组顶部的汇总条 —— 「待付 N 笔 · ¥X」，与首页提示条同一句（按引用取值）。
-   *
-   * ⚠️ 它是**唯一**说出总额的地方；卡片只说单笔（「待付 ¥X」）。
-   */
-  arrearsSummary: ARREARS_COPY.summary,
 
   /** 首屏失败标题 —— 与首页订单区**同一句**（同一个失败只有一种说法），按引用取值。 */
   loadFailed: HOME_PAGE_COPY.ordersLoadFailed,

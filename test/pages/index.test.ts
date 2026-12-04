@@ -676,8 +676,12 @@ describe('#83 首页 · 待付提示条', () => {
     expect(page.data.ordersPhase).toBe('ready')
   })
 
-  it('⚠️ 提示条的文案来自 copy.ts 的同一个家（没有第二份字面量）', () => {
-    expect(HOME_PAGE_COPY.arrearsHint).toBe(ARREARS_COPY.summary)
+  it('⚠️ 提示条的文案只有一个家：`ARREARS_COPY.summary` 经 `arrearsSummaryOf` 生成', () => {
+    // 页面 `data.arrearsHint` 是**成品串**（模板替换在 `utils/order-amounts.ts`），
+    // 不是 copy.ts 里的另一项：`HOME_PAGE_COPY.arrearsHint` / `ORDER_LIST_COPY.arrearsSummary`
+    // 从来没有读取方，已删除（B8）—— 留着它们等于给同一句话留两个「看起来能用」的家。
+    expect(ARREARS_COPY.summary).toBe('待付 {count} 笔 · {amount}')
+    expect(stripComments(indexWxml())).toContain('{{ arrearsHint }}')
   })
 })
 
@@ -722,7 +726,6 @@ describe('#61 首页 · 文案与路由只有一个家', () => {
       SCAN_COPY.scanFailed,
       HOME_PAGE_COPY.ordersTitle,
       HOME_PAGE_COPY.viewAll,
-      HOME_PAGE_COPY.arrearsHint,
       HOME_PAGE_COPY.ordersLoadFailed,
       HOME_PAGE_COPY.ordersRetry,
       HOME_PAGE_COPY.refreshFailed,
