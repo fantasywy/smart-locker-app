@@ -21,13 +21,14 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { installWxStub, jsonResponse, reply } from '../helpers/wx'
-import { respondInOrder, requestsTo, sentRequests } from '../helpers/http'
+import { respondInOrder, requestsTo, sentRequests, urlsOf } from '../helpers/http'
 import { deferred } from '../helpers/timers'
 import { BASE_URL } from '../../miniprogram/request/config'
 import {
   LOCKER_PAGE_COPY,
   ORDER_LIST_PATH,
   PAGE_TITLES,
+  PROFILE_COPY,
   RETRY_LABEL,
 } from '../../miniprogram/startup/copy'
 import { RESERVATION_CREATE_PATH, WAITING_PATH } from '../../miniprogram/utils/routes'
@@ -36,8 +37,23 @@ import type { InstalledWxStub } from '../helpers/wx'
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
 
+const mocks = vi.hoisted(() => ({
+  showToast: vi.fn(),
+  confirm: vi.fn(),
+  alert: vi.fn(),
+}))
+
+// 反馈层换掉 —— 本票断言的是「弹窗说了什么 / 用户选了哪一项」，Vant 内部由
+// `test/utils/feedback.test.ts` 负责。
+vi.mock('../../miniprogram/utils/feedback', () => ({
+  showToast: mocks.showToast,
+  confirm: mocks.confirm,
+  alert: mocks.alert,
+}))
+
 const LOCKER_URL = `${BASE_URL}/api/app/v1/lockers/by-code?code=WD-01`
 const CREATE_ORDER_URL = `${BASE_URL}/api/app/v1/orders`
+const ARREARS_URL = `${BASE_URL}/api/app/v1/arrears`
 
 /** 一份契约形状的 `13.6` 响应体 —— 默认是一台**四档都有余位**的柜机。 */
 function lockerBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -72,6 +88,11 @@ function businessError(code: number, message = 'boom'): Record<string, unknown> 
   return { code, message, data: null }
 }
 
+/** 一份契约形状的 `13.25` 待付汇总响应体。 */
+function arrearsBody(orderCount: number, totalUnpaid = 0): Record<string, unknown> {
+  return { code: 0, message: 'ok', data: { orderCount, totalUnpaid } }
+}
+
 let definition: Record<string, unknown> | null = null
 
 /** 控制栈深 —— 柜机页的导航出口按 `getCurrentPages().length` 分叉。 */
@@ -82,6 +103,11 @@ function setPageDepth(depth: number): void {
 
 beforeEach(() => {
   definition = null
+  mocks.showToast.mockReset()
+  mocks.confirm.mockReset()
+  mocks.alert.mockReset()
+  // 默认「用户点了取消」—— 需要「去结清」的用例自己改成 true。
+  mocks.confirm.mockResolvedValue(false)
   const host = globalThis as unknown as Record<string, unknown>
   host.Component = (def: Record<string, unknown>): void => {
     definition = def
@@ -632,6 +658,112 @@ describe('#62 柜机页 · 确认弹层与建单', () => {
     await settle()
 
     expect(page.data.submitError).toBe(LOCKER_PAGE_COPY.cellTypeFullReason)
+  })
+})
+
+// #85：有欠费的用户在建单这一下被服务端拦下（`5005`）。本票的验收全部落在
+// **外部行为**上：点了之后发出了哪些请求、弹窗说了什么、按了去哪、以及
+// 「按钮从来没被提前置灰」——「能不能下单」只由服务端裁决（ADR-0004 §6）。
+describe('#85 柜机页 · 有欠费拦新单（5005）', () => {
+  it('⚠️ 5005 → 弹窗「你有 2 笔待付，请先结清」+「去结清」；**不是**「受限」那句', async () => {
+    const { wx, page } = await enter({ code: 'WD-01' }, [
+      { body: lockerBody() },
+      { body: businessError(5005, '存在未结清费用，请先结清') },
+      { body: arrearsBody(2, 1200) },
+    ])
+    selectCell(page, 2)
+    openConfirm(page)
+    confirmCreate(page)
+    await settle()
+
+    // 笔数来自 `13.25` 的 `orderCount`；服务端 message 不上屏。
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    expect(mocks.confirm).toHaveBeenCalledWith({
+      message: '你有 2 笔待付，请先结清',
+      confirmText: '去结清',
+      cancelText: '取消',
+    })
+    // 页内红字是同一句人话 —— 与「受限」（账号级状态）一眼分开。
+    expect(page.data.submitError).toBe('你有 2 笔待付，请先结清')
+    expect(page.data.submitError).not.toBe(PROFILE_COPY.restrictedBody)
+    expect(page.data.submitError).not.toContain('存在未结清费用')
+    // 用户取消（默认）⇒ 留在柜机页，确认弹层已关、选择还在。
+    expect(page.data.confirmVisible).toBe(false)
+    expect(page.data.selectedType).toBe(2)
+    expect(wx.switchTab).not.toHaveBeenCalled()
+    expect(wx.redirectTo).not.toHaveBeenCalled()
+  })
+
+  it('⚠️ 点击前不查待付汇总；拦住之后按钮仍是可点的正常态（从不预置禁用）', async () => {
+    const { wx, page } = await enter({ code: 'WD-01' }, [
+      { body: lockerBody() },
+      { body: businessError(5005, '存在未结清费用，请先结清') },
+      { body: arrearsBody(1, 600) },
+    ])
+    selectCell(page, 2)
+
+    // 进页与选中档位都没有碰过汇总端点 —— 前端不预查，也就没有第二个真值。
+    expect(requestsTo(sentRequests(wx.request), ARREARS_URL)).toHaveLength(0)
+    expect(page.data.ctaEnabled).toBe(true)
+
+    openConfirm(page)
+    confirmCreate(page)
+    await settle()
+
+    // 顺序即语义：先建单、被 5005 拦下、**之后**才去取笔数。
+    expect(urlsOf(sentRequests(wx.request))).toEqual([LOCKER_URL, CREATE_ORDER_URL, ARREARS_URL])
+    // 被拦住不是禁用态：技术性防抖已解开，主 CTA 仍可点（用户可以再试 / 去结清）。
+    expect(page.data.submitting).toBe(false)
+    expect(page.data.ctaEnabled).toBe(true)
+    expect(page.data.ctaLoading).toBe(false)
+  })
+
+  it('⚠️ 汇总端点失败 ⇒ 仍然弹窗，降级为不带笔数的一句（拦截已经发生了）', async () => {
+    const { page } = await enter({ code: 'WD-01' }, [
+      { body: lockerBody() },
+      { body: businessError(5005, '存在未结清费用，请先结清') },
+      { body: businessError(5000, 'arrears unavailable') },
+    ])
+    selectCell(page, 2)
+    openConfirm(page)
+    confirmCreate(page)
+    await settle()
+
+    expect(mocks.confirm).toHaveBeenCalledWith({
+      message: '你有待付订单，请先结清',
+      confirmText: '去结清',
+      cancelText: '取消',
+    })
+    expect(page.data.submitError).toBe('你有待付订单，请先结清')
+  })
+
+  it('⚠️ 模板带反馈宿主 —— 缺了它 Vant 找不到 `#van-dialog`，弹窗会静默不出现', () => {
+    const wxml = readFileSync(
+      join(repoRoot, 'miniprogram', 'pages', 'locker', 'locker.wxml'),
+      'utf8',
+    )
+    expect(wxml).toContain('<van-dialog id="van-dialog" />')
+  })
+
+  it('⚠️「去结清」⇒ 先设意图、再 switchTab 到订单 tab（待付组自己会消费意图）', async () => {
+    mocks.confirm.mockResolvedValue(true)
+    const { wx, page } = await enter({ code: 'WD-01' }, [
+      { body: lockerBody() },
+      { body: businessError(5005, '存在未结清费用，请先结清') },
+      { body: arrearsBody(3, 900) },
+    ])
+    selectCell(page, 2)
+    openConfirm(page)
+    confirmCreate(page)
+    await settle()
+
+    expect(wx.switchTab.mock.calls.map((call) => (call[0] as { url: string }).url)).toEqual([
+      `/${ORDER_LIST_PATH}`,
+    ])
+    // ⚠️ 意图模块必须在 `loadPage()`（它 `vi.resetModules()`）之后取 ——
+    // 否则读到的是另一个模块实例（见 `test/pages/order-list.test.ts:207`）。
+    const intent = await import('../../miniprogram/utils/order-list-intent')
+    expect(intent.takeOrderListTab()).toBe('arrears')
   })
 })
 
