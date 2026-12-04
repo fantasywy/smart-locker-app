@@ -1015,6 +1015,34 @@ describe('#66 订单列表 · 卡片接线', () => {
     })
   })
 
+  it('⚠️ 未定价的超时单（取件死路）：宿主也不开取件层 —— 页面不是第二个入口', async () => {
+    // 卡片层已经不给行动位（`order-card` 的 `showHint`，见组件测试）；这一条挡的是
+    // **宿主**这一侧：即使有人把 `action` 事件递进来，列表页也不该打开取件层 ——
+    // 那一层对这类单只会拿到 `3002`。判词仍只来自 `utils/order-pricing.ts`。
+    const deadEnd = order({
+      id: 61,
+      status: 4,
+      startAt: '2025-04-01T09:00:00+08:00',
+      endAt: null,
+      // 服务端仍在按 now() 现算的参考值 —— 未知 ≠ 零。
+      estimatedAmount: 9900,
+      unpaid: null,
+    })
+    // 已超时未取件的单走 `status=4` 那条进行中流（别塞进 `status=2` 的响应里 ——
+    // 那会被 `activeStreamOf` 按状态过滤掉，测的就不是死路了）。
+    const { wx, page } = await enter([listBody([], 0), listBody([deadEnd], 1), listBody([], 0)])
+
+    expect(idsOf(page, 'activeOrders')).toEqual([61])
+
+    ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 61 } })
+    await settle()
+
+    expect(page.data.pickupOrder).toBe(null)
+    expect(wx.navigateTo).not.toHaveBeenCalled()
+    // 零取件请求：页面只是没开层，组件也没被叫起来。
+    expect(urlsOf(sentRequests(wx.request)).some((url) => url.includes('/pickup'))).toBe(false)
+  })
+
   it('⚠️ 已存入主行动 → 打开共享取件层，不自己跳转、不画支付界面', async () => {
     const { wx, page } = await enter([
       listBody(

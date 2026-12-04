@@ -64,6 +64,7 @@ import { showToast } from '../../utils/feedback'
 import { mergeActiveOrders } from '../../utils/order-active'
 import { arrearsSummaryOf, isArrearsOrder } from '../../utils/order-amounts'
 import { cardOrderOf } from '../../utils/order-card'
+import { requiresManualHandling } from '../../utils/order-pricing'
 import { takeOrderListTab } from '../../utils/order-list-intent'
 import { settleOneOrder } from '../../utils/order-settle'
 import { isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
@@ -651,6 +652,10 @@ function onCardAction(page: OrderListPageInstance, event: { detail?: { id?: numb
     return
   }
   if (status.key === 'stored' || status.key === 'timeout') {
+    // ⚠️ 取件死路（未定价的超时单）：卡片已不画行动位（见 `order-card` 的 `showHint`），
+    // 宿主这里再挡一次 —— 页面不该成为那条死路的第二个入口，那一层只会拿到 `3002`。
+    // 判词仍只有 `utils/order-pricing.ts` 一处，本行不重写条件。
+    if (requiresManualHandling(order)) return
     page.setData({ pickupOrder: pickupOrderOf(order) })
   }
 }

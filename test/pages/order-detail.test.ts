@@ -1202,6 +1202,27 @@ describe('#64 订单详情 · 主行动', () => {
     expect(detailWxml()).toContain('{{ actionHint }}')
   })
 
+  it('⚠️ 死路单误触底栏主按钮也不开取件层、不跳等待页 —— 详情页没有第二个入口', async () => {
+    // 模板上那颗按钮已经受 `showPrimaryAction` 管；这一条挡的是**事件**这一侧：
+    // `onPrimaryAction` 只认三个已知出口，空串（死路）不落任何去向 —— 从前它会兜底
+    // 跳等待页，等于把「取件死路」变成一条「跳过去也办不成」的路。
+    const { wx, page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+    ])
+
+    ;(page.onPrimaryAction as () => void)()
+
+    expect(viewOf(page).pickupOrder).toBeNull()
+    expect(wx.redirectTo).not.toHaveBeenCalled()
+    expect(wx.navigateTo).not.toHaveBeenCalled()
+  })
+
   it('⚠️ 取件层 success → 详情页 redirectTo 等待页（mode=pickup），不是 navigateTo', async () => {
     const { wx, page } = await enter({ id: String(ORDER_ID) }, [storedBody()])
     ;(page.onPrimaryAction as () => void)()
