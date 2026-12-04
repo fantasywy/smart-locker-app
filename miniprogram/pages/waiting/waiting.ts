@@ -34,10 +34,11 @@
 //   • 取消只在「存入等待」（status=2 且 startAt=null、且方向为存入）出现；
 //     二次确认 → `13.10`；成功 toast + 切 cancelled；`3002` 用契约逐字弹窗。
 //     存入路径**没有重试** —— 失败不自动重发。
-//   • 取件停滞的「重新开门」二次确认后重发 `13.11`（幂等）；
-//     成功 toast「已重新发出开门指令」并重新等待，失败「没收到结果，请稍后重试」。
+//   • 取件停滞的「重新开门」二次确认后重发 `13.23` 取件端点（幂等，只重发开门指令、
+//     金额沿用已定格值）；成功 toast「已重新发出开门指令」并重新等待，失败「没收到结果，请稍后重试」。
+//     ⚠️ 它原来调的是 `13.11`（付了才开门）—— 留着会在用户重试时悄悄扣一笔钱。
 
-import { cancelOrder, getOrderDetail, payOrder } from '../../api/orders'
+import { cancelOrder, getOrderDetail, pickupOrder } from '../../api/orders'
 import type { OrderDetailOrder, OrderDetailResponse } from '../../types/orders'
 import { ORDER_LIST_PATH, PAGE_TITLES, WAITING_PAGE_COPY } from '../../startup/copy'
 import { alert, confirm, showToast } from '../../utils/feedback'
@@ -598,7 +599,7 @@ async function cancel(page: WaitingPageInstance): Promise<void> {
   })
 }
 
-/** 打开「重新开门？」二次确认，确认后重发幂等的 `13.11`。 */
+/** 打开「重新开门？」二次确认，确认后重发幂等的 `13.23`。 */
 async function reopen(page: WaitingPageInstance): Promise<void> {
   const runtime = runtimeOf(page)
   if (
@@ -623,7 +624,7 @@ async function reopen(page: WaitingPageInstance): Promise<void> {
   runtime.reopening = true
   syncChrome(page, 'stalled')
 
-  const result = await payOrder(orderId)
+  const result = await pickupOrder(orderId)
   runtime.reopening = false
   if (runtime.destroyed || runtime.terminal) return
 
