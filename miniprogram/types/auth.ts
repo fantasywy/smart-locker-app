@@ -20,7 +20,7 @@
 /**
  * `13.1` 请求体 —— `POST /api/app/v1/auth/login`。
  *
- * 契约：API设计文档.md §13.1 (:1057-1063)
+ * 契约：API设计文档.md §13.1 (:1438-1444)
  *
  * 请求体的字段与默认取值：`code` 必填，其余两项一期不填（见各字段注释）。
  *
@@ -54,7 +54,7 @@ export interface LoginRequest {
 /**
  * 用户状态枚举 —— **数字码，与原后端枚举一一对应**，不做任何中文映射。
  *
- * 契约：API设计文档.md §13.1 (:1070, :1075)、§13.4、§14.9（spec #57）
+ * 契约：API设计文档.md §13.1 (:1451, :1456)、§13.4、§14.9（spec #57）
  *   1 = 正常（后端 `NORMAL`）
  *   2 = 受限（后端 `BLACKLISTED`；**用户可见文案一律说「受限」**）
  *
@@ -69,7 +69,7 @@ export type UserStatus = 1 | 2
 /**
  * `13.1` 响应 `data.user` —— 登录时刻的用户简要信息。
  *
- * 契约：API设计文档.md §13.1 (:1070-1071)
+ * 契约：API设计文档.md §13.1 (:1451-1452)
  */
 export interface LoginUser {
   /**
@@ -132,7 +132,7 @@ export interface LoginUser {
 /**
  * `13.1` 响应 `data` —— `POST /api/app/v1/auth/login`。
  *
- * 契约：API设计文档.md §13.1 (:1065-1075)
+ * 契约：API设计文档.md §13.1 (:1446-1456)
  *
  * ```json
  * { "accessToken": "xxxx", "refreshToken": "yyyy", "expiresIn": 7200,
@@ -171,7 +171,7 @@ export interface LoginResponse {
 /**
  * `13.2` 响应 `data` —— `POST /api/app/v1/auth/refresh`。
  *
- * 契约：API设计文档.md §13.2 (:1077-1079)
+ * 契约：API设计文档.md §13.2 (:1458-1460)
  *
  * ```json
  * { "accessToken": "xxxx", "expiresIn": 7200 }
