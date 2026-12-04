@@ -35,13 +35,7 @@
 import { settleOrder } from '../api/orders'
 import { SETTLE_COPY } from '../startup/copy'
 import { showToast } from './feedback'
-
-/**
- * `13.24` 的业务码 `3002` —— 阶段不允许 / 已结清 / 欠费不可计算，**同一个码三种成因**。
- *
- * ⚠️ 不要为它加分支枚举：C 端只关心「钱有没有了掉」，而那件事在 `message` 里。
- */
-const ORDER_STATE_CHANGED = 3002
+import { CODE_ORDER_STATE_CHANGED } from './order-codes'
 
 /** 一次结清尝试的结果 —— 宿主只据此决定**要不要刷新**，别的都不需要。 */
 export interface SettleOutcome {
@@ -87,7 +81,7 @@ export async function settleOneOrder(orderId: number): Promise<SettleOutcome> {
     return { settled: true }
   }
 
-  if (result.error.code === ORDER_STATE_CHANGED && alreadySettled(result.error.message)) {
+  if (result.error.code === CODE_ORDER_STATE_CHANGED && alreadySettled(result.error.message)) {
     showToast(SETTLE_COPY.success)
     return { settled: true }
   }

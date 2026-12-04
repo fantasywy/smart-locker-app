@@ -753,3 +753,25 @@ describe('#85 有欠费拦新单 · 只有一个判定点，且取件永不被�
     ).toEqual([])
   })
 })
+
+describe('#81 B6 「同一个码」只有一个家', () => {
+  it('⚠️ `3002` 只在 `utils/order-codes.ts` 出现 —— 四个接入点共用同一个常量', () => {
+    // `3002` 在四个端点上语义不同（13.10 取消 / 13.23 取件 / 13.24 结清），
+    // 而 C 端有四处在认它（取件层 / 等待页 / 详情页 / 结清适配层）。
+    // 每处各写一个 `const ORDER_STATE_CHANGED = 3002` 时，「这个码在这条链路上
+    // 意味着什么」会随各自注释漂移成四个版本 —— 收进一个模块，说明只写一次。
+    //
+    // ⚠️ 判据读**剥注释后**的源码：注释里讨论这个码是必要的契约说明
+    //    （本文件自己就讨论了很多次）。
+    const home = rel(join(miniprogramDir, 'utils', 'order-codes.ts'))
+    const offenders = collect(miniprogramDir, ['.ts', '.wxml', '.js'])
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes('3002'))
+      .map(rel)
+
+    expect(
+      offenders,
+      `「3002」出现在这些文件里 —— 它只能有一个家（${home}）：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([home])
+  })
+})

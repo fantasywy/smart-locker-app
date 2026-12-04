@@ -58,6 +58,7 @@ import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatFullTime, formatOrderTime } from '../../utils/datetime'
 import { formatMoney } from '../../utils/money'
 import { arrearsAmountOf, isArrearsOrder, settledAmountOf } from '../../utils/order-amounts'
+import { CODE_ORDER_STATE_CHANGED } from '../../utils/order-codes'
 import { amountViewOf, isPricedOrder, requiresManualHandling } from '../../utils/order-pricing'
 import { settleOneOrder } from '../../utils/order-settle'
 import { canPickupOrder, isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
@@ -75,9 +76,6 @@ const ORDER_NOT_FOUND = 3001
 
 /** `13.9` 非本人订单（契约 §13.9 :1197）。 */
 const ORDER_FORBIDDEN = 8003
-
-/** `13.10` 取消被拒：订单状态已变化 / 开门指令已回执（契约 §13.10 :1204）。 */
-const ORDER_STATE_CHANGED = 3002
 
 /** 页面态 —— 首屏骨架 / 正常 / 不存在 / 页内失败。 */
 type DetailPhase = 'loading' | 'ready' | 'missing' | 'loadFailed'
@@ -649,7 +647,7 @@ async function cancel(page: OrderDetailPageInstance): Promise<void> {
   page.setData({ cancelDisabled: false })
 
   if (!result.ok) {
-    if (result.error.code === ORDER_STATE_CHANGED) {
+    if (result.error.code === CODE_ORDER_STATE_CHANGED) {
       // 服务端状态已变：契约逐字告知，再静默刷新一次把最新状态画回来。
       await alert({ title: ORDER_CANCEL_COPY.title, message: ORDER_CANCEL_COPY.rejected })
       await load(page, 'refresh')

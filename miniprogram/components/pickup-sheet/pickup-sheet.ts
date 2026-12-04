@@ -50,12 +50,10 @@ import { pickupOrder } from '../../api/orders'
 import { PICKUP_SHEET_COPY } from '../../startup/copy'
 import { showToast } from '../../utils/feedback'
 import { formatMoney } from '../../utils/money'
+import { CODE_ORDER_STATE_CHANGED } from '../../utils/order-codes'
 import { amountViewOf } from '../../utils/order-pricing'
 import { canPickupOrder, isTimeoutAwaitingPickup } from '../../utils/order-status'
 import type { PickupOrder, PickupOrderResponse } from '../../types/orders'
-
-/** `13.23` 失败：阶段不允许（未存入 / 已闭合）、存在保管记录、超时单应收未定价（契约 §13.23）。 */
-const ORDER_STATE_CHANGED = 3002
 
 /** `13.23` 失败：费率未配置，本次需定价时（契约 §13.23）。 */
 const FEES_UNAVAILABLE = 6001
@@ -271,7 +269,7 @@ function applyFailure(
     return
   }
 
-  if (error.code === ORDER_STATE_CHANGED) {
+  if (error.code === CODE_ORDER_STATE_CHANGED) {
     // 已超时未取件的单：3002 是死路（应收未定价 / 物品已离柜），如实说、不提供重试。
     if (isTimeoutAwaitingPickup(order)) {
       instance.setData(blockedViewOf(order))
