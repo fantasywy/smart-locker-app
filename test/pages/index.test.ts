@@ -19,6 +19,7 @@ import { installWxStub, jsonResponse, networkFailure, reply, seedStorage } from 
 import { respondInOrder, sentRequests, urlsOf } from '../helpers/http'
 import { BASE_URL } from '../../miniprogram/request/config'
 import {
+  ARREARS_COPY,
   HOME_PAGE_COPY,
   NEARBY_PATH,
   ORDER_LIST_PATH,
@@ -120,8 +121,14 @@ async function settle(): Promise<void> {
 const ORDERS_URL = `${BASE_URL}/api/app/v1/orders`
 const ACTIVE_2 = `${ORDERS_URL}?status=2&pageSize=100`
 const ACTIVE_4 = `${ORDERS_URL}?status=4&pageSize=100`
+/** `13.25` 待付汇总 —— 顶层路径、无参数（#83 首页提示条的唯一数据来源）。 */
+const ARREARS_URL = `${BASE_URL}/api/app/v1/arrears`
 
-/** 一份 `13.8` 行形状的订单；每个用例只覆盖它要测的字段。 */
+/**
+ * 一份 `13.8` 行形状的订单；每个用例只覆盖它要测的字段。
+ *
+ * ⚠️ `unpaid` / `paid` 后端一直在下发（ADR-0004 背景 4），默认值与「没有欠费信息」一致。
+ */
 function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
   return {
     id: 1001,
@@ -138,12 +145,18 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     estimatedAmount: null,
     pickupCode: null,
     unpaid: null,
+    paid: null,
     ...overrides,
   }
 }
 
 function listBody(rows: OrderSummary[], total = rows.length): Record<string, unknown> {
   return { code: 0, message: 'ok', data: { list: rows, total } }
+}
+
+/** `13.25` 待付汇总的形状 —— `{orderCount, totalUnpaid}`，无欠费是 `0 / 0`。 */
+function arrearsBody(orderCount: number, totalUnpaid: number): Record<string, unknown> {
+  return { code: 0, message: 'ok', data: { orderCount, totalUnpaid } }
 }
 
 type ArrangedResponse = Record<string, unknown> | { errMsg: string }
@@ -162,7 +175,9 @@ async function enter(
   seedStorage('auth.refreshToken', 'REFRESH-1')
   wx.request.mockImplementation(
     respondInOrder(
-      responses.map((response) =>
+      // ⚠️ 第三条流是 #83 的待付汇总（`13.25`）；老用例只关心进行中两条流，
+      // 默认追加一条「无欠费」的响应 —— 要欠费的用例自己传第三项。
+      [...responses, arrearsBody(0, 0)].map((response) =>
         typeof response['errMsg'] === 'string'
           ? { errMsg: response['errMsg'] }
           : jsonResponse(response),
@@ -332,7 +347,8 @@ describe('#67 首页 · 进行中订单区', () => {
       ),
     ])
 
-    expect(urlsOf(sentRequests(wx.request))).toEqual([ACTIVE_2, ACTIVE_4])
+    // 两条进行中流的顺序与 URL 不变；之后是 #83 的待付汇总（`13.25`，无参数）。
+    expect(urlsOf(sentRequests(wx.request))).toEqual([ACTIVE_2, ACTIVE_4, ARREARS_URL])
     // 40（已超时）→ 20（待存入）→ 30 / 10（已存入，id 倒序）；首页只渲染前两张。
     expect(allIdsOf(page)).toEqual([40, 20, 30, 10])
     expect(idsOf(page)).toEqual([40, 20])
@@ -431,6 +447,7 @@ describe('#67 首页 · 进行中订单区', () => {
       respondInOrder([
         jsonResponse(listBody([order({ id: 1, status: 2, startAt: null })])),
         jsonResponse(listBody([])),
+        jsonResponse(arrearsBody(0, 0)),
       ]),
     )
     ;(page.onOrdersRetry as () => void)()
@@ -448,7 +465,9 @@ describe('#67 首页 · 进行中订单区', () => {
     ])
     expect(idsOf(page)).toEqual([1])
 
-    wx.request.mockImplementation(respondInOrder([networkFailure(), networkFailure()]))
+    wx.request.mockImplementation(
+      respondInOrder([networkFailure(), networkFailure(), jsonResponse(arrearsBody(0, 0))]),
+    )
     ;(page.onPullDownRefresh as () => void)()
     await settle()
 
@@ -465,7 +484,9 @@ describe('#67 首页 · 进行中订单区', () => {
     ])
     const before = sentRequests(wx.request).length
 
-    wx.request.mockImplementation(respondInOrder([networkFailure(), networkFailure()]))
+    wx.request.mockImplementation(
+      respondInOrder([networkFailure(), networkFailure(), jsonResponse(arrearsBody(0, 0))]),
+    )
     ;(page.onShow as () => void)()
     await settle()
 
@@ -473,7 +494,8 @@ describe('#67 首页 · 进行中订单区', () => {
     expect(idsOf(page)).toEqual([1])
     expect(page.data.ordersPhase).toBe('ready')
     // 每次回到前台都真的重新取数 —— 没有本地业务缓存。
-    expect(sentRequests(wx.request).length).toBe(before + 2)
+    // 3 = 两条进行中流 + #83 的待付汇总。
+    expect(sentRequests(wx.request).length).toBe(before + 3)
   })
 
   it('⚠️ onShow 成功刷新时用新数据替换旧卡', async () => {
@@ -487,6 +509,7 @@ describe('#67 首页 · 进行中订单区', () => {
       respondInOrder([
         jsonResponse(listBody([order({ id: 2, status: 2, startAt: null })])),
         jsonResponse(listBody([])),
+        jsonResponse(arrearsBody(0, 0)),
       ]),
     )
     ;(page.onShow as () => void)()
@@ -548,6 +571,53 @@ describe('#67 首页 · 进行中订单区', () => {
   })
 })
 
+describe('#83 首页 · 待付提示条', () => {
+  it('⚠️ 没有欠费时什么都不显示 —— 不得变成第三次就被无视的噪音', async () => {
+    const { page } = await enter([listBody([]), listBody([]), arrearsBody(0, 0)])
+
+    expect(page.data.showArrearsHint).toBe(false)
+    expect(page.data.arrearsHint).toBe('')
+    // 结构常驻、渲染由数据决定：`showArrearsHint` 为 false 时整条不存在。
+    expect(stripComments(indexWxml())).toContain('wx:if="{{ showArrearsHint }}"')
+  })
+
+  it('⚠️ 有欠费时一条可点提示（含笔数与金额），点击先设意图再切订单 tab', async () => {
+    const { wx, page } = await enter([listBody([]), listBody([]), arrearsBody(2, 3600)])
+
+    expect(page.data.showArrearsHint).toBe(true)
+    expect(page.data.arrearsHint).toBe('待付 2 笔 · ¥36.00')
+    expect(stripComments(indexWxml())).toContain('{{ arrearsHint }}')
+
+    ;(page.onArrears as () => void)()
+
+    // ⚠️ 顺序是**先设意图、再 switchTab**：tab 页之间不能带参数（#83 裁定 ⑤）。
+    // ⚠️ 意图模块必须在 `loadPage()`（它 `vi.resetModules()`）之后 import —— 页面读的是
+    // 那个实例，测试同理。
+    const intent = await import('../../miniprogram/utils/order-list-intent')
+    expect(intent.takeOrderListTab()).toBe('arrears')
+    expect(wx.switchTab).toHaveBeenCalledWith({ url: `/${ORDER_LIST_PATH}` })
+    // 首页零 storage（守卫）—— 意图是内存里的一次性记号，不落盘。
+    expect(page.data.showArrearsHint).toBe(true)
+  })
+
+  it('⚠️ 待付汇总失败时首页照常：不弹提示、订单区不受牵连', async () => {
+    const { page } = await enter([
+      listBody([order({ id: 1, status: 2, startAt: null })]),
+      listBody([]),
+      networkFailure(),
+    ])
+
+    expect(page.data.phase).toBe('ready')
+    expect(page.data.ordersPhase).toBe('ready')
+    expect(idsOf(page)).toEqual([1])
+    expect(page.data.showArrearsHint).toBe(false)
+  })
+
+  it('⚠️ 提示条的文案来自 copy.ts 的同一个家（没有第二份字面量）', () => {
+    expect(HOME_PAGE_COPY.arrearsHint).toBe(ARREARS_COPY.summary)
+  })
+})
+
 describe('#61 首页 · 文案与路由只有一个家', () => {
   it('⚠️ 导航栏标题留空，但 PAGE_TITLES 仍登记「首页」', () => {
     const wxml = stripComments(indexWxml())
@@ -589,6 +659,7 @@ describe('#61 首页 · 文案与路由只有一个家', () => {
       SCAN_COPY.scanFailed,
       HOME_PAGE_COPY.ordersTitle,
       HOME_PAGE_COPY.viewAll,
+      HOME_PAGE_COPY.arrearsHint,
       HOME_PAGE_COPY.ordersLoadFailed,
       HOME_PAGE_COPY.ordersRetry,
       HOME_PAGE_COPY.refreshFailed,

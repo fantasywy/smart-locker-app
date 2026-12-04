@@ -1,7 +1,7 @@
-// **订单列表页** 的验收 —— ticket #66 / spec #57 §1 + §6 + §14。
+// **订单列表页** 的验收 —— ticket #66 / spec #57 §1 + §6 + §14，ticket #83 起三分组。
 //
 // 本文件只驱动页面级行为 seam：`Component()` 定义 + 生命周期 + `wx.request` 响应。
-// 断言的是：用户看到哪两组、顺序与卡片变体；两条流分页怎么发请求、怎么去重；
+// 断言的是：用户看到哪三组、顺序与卡片变体；三类流分页怎么发请求、怎么去重；
 // 空 / 骨架 / 首屏失败 / 刷新失败 / 加载更多失败是否互不混淆；以及卡片事件
 // 最终把用户带到哪里（详情 / 等待页 / 共享取件层）。
 //
@@ -17,6 +17,7 @@ import { installWxStub, jsonResponse, networkFailure } from '../helpers/wx'
 import { respondInOrder, sentRequests, urlsOf } from '../helpers/http'
 import { BASE_URL } from '../../miniprogram/request/config'
 import {
+  ARREARS_COPY,
   EMPTY_STATES,
   ORDER_LIST_COPY,
   ORDER_LIST_PATH,
@@ -48,8 +49,14 @@ const LIST_URL = `${BASE_URL}/api/app/v1/orders`
 const ACTIVE_2 = `${LIST_URL}?status=2&pageSize=20`
 const ACTIVE_4 = `${LIST_URL}?status=4&pageSize=20`
 const HISTORY_PAGE = (page: number): string => `${LIST_URL}?pageSize=10&page=${page}`
+/** `13.25` 待付汇总 —— 顶层路径、无参数。 */
+const ARREARS_URL = `${BASE_URL}/api/app/v1/arrears`
 
-/** 一份 `13.8` 行形状的订单；每个用例只覆盖它要测的字段。 */
+/**
+ * 一份 `13.8` 行形状的订单；每个用例只覆盖它要测的字段。
+ *
+ * ⚠️ `unpaid` / `paid` 后端一直在下发（ADR-0004 背景 4），默认值与「没有欠费信息」一致。
+ */
 function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
   return {
     id: 1001,
@@ -66,6 +73,7 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     estimatedAmount: null,
     unpaid: null,
     pickupCode: null,
+    paid: null,
     ...overrides,
   }
 }
@@ -74,7 +82,60 @@ function listBody(rows: OrderSummary[], total = rows.length): Record<string, unk
   return { code: 0, message: 'ok', data: { list: rows, total } }
 }
 
+/** `13.25` 待付汇总的形状 —— `{orderCount, totalUnpaid}`，无欠费是 `0 / 0`。 */
+function arrearsBody(orderCount: number, totalUnpaid: number): Record<string, unknown> {
+  return { code: 0, message: 'ok', data: { orderCount, totalUnpaid } }
+}
+
+/**
+ * 一张「已交付 ∧ 未收 > 0」的行 —— `13.8` 的欠费读模型由两个字段共同表达：
+ * `unpaid` 有值（分），且 `paid === false`（后端口径 `paid = unpaid == null ? null : unpaid == 0`）。
+ */
+function arrearsRow(id: number, overrides: Partial<OrderSummary> = {}): OrderSummary {
+  return order({
+    id,
+    status: 3,
+    startAt: '2025-04-01T09:00:00+08:00',
+    endAt: '2025-04-01T10:30:00+08:00',
+    payAmount: null,
+    unpaid: 3600,
+    paid: false,
+    ...overrides,
+  })
+}
+
+/**
+ * 「没有欠费」的两条响应 —— #83 的第三条流：`13.25` 汇总 + 待付查询的第 1 页。
+ *
+ * ⚠️ 待付组**有自己的查询**（ADR-0004 §4）：历史流按 10 条分页、列表端点没有筛选参数，
+ * 所以它是一条独立的、可继续往后翻页的循环，不复用历史组的游标。
+ * 老用例只关心原有两条流，`arrange()` 默认把这两条空响应接在首查之后 ——
+ * 要欠费数据的用例按「汇总 → 待付页 1 → 待付页 2 …」的顺序自己交代。
+ */
+function noArrears(): ArrangedResponse[] {
+  return [arrearsBody(0, 0), listBody([], 0)]
+}
+
 type ArrangedResponse = Record<string, unknown> | { errMsg: string }
+
+/**
+ * 把响应编排成 `wx.request` 的桩 —— 末尾自动接上「无欠费」的两条。
+ *
+ * ⚠️ 待付流是**首查的一部分**（历史流跑完就轮到你），所以它的两条响应必须紧跟
+ * 首查的那几条；`later` 是「首查之后由用户动作触发的那些请求」（加载更多 / 重试）。
+ */
+function arrange(
+  responses: readonly ArrangedResponse[],
+  later: readonly ArrangedResponse[] = [],
+): ReturnType<typeof respondInOrder> {
+  return respondInOrder(
+    [...responses, ...noArrears(), ...later].map((response) =>
+      typeof response['errMsg'] === 'string'
+        ? { errMsg: response['errMsg'] }
+        : jsonResponse(response),
+    ),
+  )
+}
 
 interface PageInstance {
   data: Record<string, unknown>
@@ -123,10 +184,12 @@ async function settle(): Promise<void> {
  * 装桩 → 加载页面 → `onShow()`（真实运行时 onShow 是首查入口）。
  *
  * 首查按 `status=2` → `status=4` → 历史页的顺序发请求；历史流为了凑够 10 条
- * 可能连翻数页（由响应编排里的页数决定）。
+ * 可能连翻数页（由响应编排里的页数决定），之后才是待付流（汇总 + 自己的分页循环）。
  */
 async function enter(
   responses: readonly ArrangedResponse[],
+  later: readonly ArrangedResponse[] = [],
+  options: { intent?: 'arrears' } = {},
 ): Promise<{ wx: InstalledWxStub; page: PageInstance }> {
   const wx = installWxStub()
   wx.navigateTo.mockImplementation(() => {})
@@ -134,24 +197,25 @@ async function enter(
   wx.switchTab.mockImplementation(() => {})
   wx.scanCode.mockImplementation(() => {})
   wx.stopPullDownRefresh.mockImplementation(() => {})
-  wx.request.mockImplementation(
-    respondInOrder(
-      responses.map((response) =>
-        typeof response['errMsg'] === 'string'
-          ? { errMsg: response['errMsg'] }
-          : jsonResponse(response),
-      ),
-    ),
-  )
+  wx.pageScrollTo.mockImplementation(() => {})
+  wx.request.mockImplementation(arrange(responses, later))
 
   const def = await loadPage()
+  // ⚠️ 意图模块必须在 `loadPage()`（它 `vi.resetModules()`）**之后** import：
+  // 否则测试里写的是一个模块实例，页面读的是另一个 —— 记忆里的意图看起来「丢了」。
+  if (options.intent !== undefined) {
+    const intent = await import('../../miniprogram/utils/order-list-intent')
+    intent.requestOrderListTab(options.intent)
+  }
   const page = instantiate(def)
   ;(page.onShow as () => void)()
   await settle()
   return { wx, page }
 }
 
-function idsOf(page: PageInstance, key: 'activeOrders' | 'historyOrders'): number[] {
+type GroupKey = 'activeOrders' | 'arrearsOrders' | 'historyOrders'
+
+function idsOf(page: PageInstance, key: GroupKey): number[] {
   return (page.data[key] as OrderSummary[]).map((item) => item.id)
 }
 
@@ -250,17 +314,29 @@ describe('#66 订单列表 · 两条流分页（零后端改动）', () => {
   it('⚠️ 进行中两条查询各取一页，按契约的 URL 与顺序发出', async () => {
     const { wx } = await enter([listBody([], 0), listBody([], 0), listBody([], 0)])
 
-    expect(urlsOf(sentRequests(wx.request))).toEqual([ACTIVE_2, ACTIVE_4, HISTORY_PAGE(1)])
+    // 前三条是 #66 的既有序列（进行中两条 + 历史第 1 页），一条都不许变。
+    // 之后是 #83 的待付流：先是 `13.25` 汇总，再是**它自己的**分页循环（从第 1 页起）。
+    // ⚠️ 待付查询不带 `status` ⇒ 与历史流是同一种 URL 形状，所以第 1 页会出现两次。
+    expect(urlsOf(sentRequests(wx.request))).toEqual([
+      ACTIVE_2,
+      ACTIVE_4,
+      HISTORY_PAGE(1),
+      ARREARS_URL,
+      HISTORY_PAGE(1),
+    ])
   })
 
   it('⚠️ 任一进行中流 total > 20 时出现「还有更多进行中订单」，点击翻该状态的下一页', async () => {
     const page2 = [order({ id: 101, status: 2, startAt: null })]
-    const { wx, page } = await enter([
-      listBody([order({ id: 100, status: 2, startAt: null })], 21),
-      listBody([], 0),
-      listBody([], 0),
-      listBody(page2, 21),
-    ])
+    const { wx, page } = await enter(
+      [
+        listBody([order({ id: 100, status: 2, startAt: null })], 21),
+        listBody([], 0),
+        listBody([], 0),
+      ],
+      // 首查之后的动作响应：进行中流翻第 2 页。
+      [listBody(page2, 21)],
+    )
 
     expect(page.data.showMoreActive).toBe(true)
     expect(page.data.moreActiveLabel).toBe(ORDER_LIST_COPY.moreActive)
@@ -275,13 +351,16 @@ describe('#66 订单列表 · 两条流分页（零后端改动）', () => {
   })
 
   it('⚠️ 两条进行中流都还有更多时，一次点击各翻下一页（不丢另一条流）', async () => {
-    const { wx, page } = await enter([
-      listBody([], 21),
-      listBody([], 21),
-      listBody([], 0),
-      listBody([order({ id: 201, status: 2, startAt: null })], 21),
-      listBody([order({ id: 202, status: 4, startAt: '2025-04-01T09:00:00+08:00', endAt: null })], 21),
-    ])
+    const { wx, page } = await enter(
+      [listBody([], 21), listBody([], 21), listBody([], 0)],
+      [
+        listBody([order({ id: 201, status: 2, startAt: null })], 21),
+        listBody(
+          [order({ id: 202, status: 4, startAt: '2025-04-01T09:00:00+08:00', endAt: null })],
+          21,
+        ),
+      ],
+    )
 
     ;(page.onMoreActive as () => void)()
     await settle()
@@ -327,12 +406,14 @@ describe('#66 订单列表 · 两条流分页（零后端改动）', () => {
       order({ id: 100 - index, status: 3, endAt: '2025-04-01T10:00:00+08:00' }),
     )
     const second = [order({ id: 80, status: 3, endAt: '2025-04-01T10:00:00+08:00' })]
-    const { wx, page } = await enter([
-      listBody([order({ id: 1, status: 2, startAt: null })], 21),
-      listBody([], 0),
-      listBody(first, 20),
-      listBody(second, 20),
-    ])
+    const { wx, page } = await enter(
+      [
+        listBody([order({ id: 1, status: 2, startAt: null })], 21),
+        listBody([], 0),
+        listBody(first, 20),
+      ],
+      [listBody(second, 20)],
+    )
 
     ;(page.onReachBottom as () => void)()
     await settle()
@@ -347,6 +428,218 @@ describe('#66 订单列表 · 两条流分页（零后端改动）', () => {
 // ---------------------------------------------------------------------------
 // 空 / 载 / 错
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// #83 待付组
+// ---------------------------------------------------------------------------
+
+describe('#83 订单列表 · 待付组（三分组）', () => {
+  it('⚠️ 三组顺序：进行中 / 待付 / 已结束；待付单**只**出现在待付组', async () => {
+    const owed = arrearsRow(60)
+    const settled = order({
+      id: 70,
+      status: 3,
+      startAt: '2025-04-01T09:00:00+08:00',
+      endAt: '2025-04-01T10:00:00+08:00',
+      payAmount: 1500,
+      unpaid: 0,
+      paid: true,
+    })
+    const { page } = await enter([
+      listBody([order({ id: 10, status: 2, startAt: '2025-04-01T09:00:00+08:00' })], 1),
+      listBody([], 0),
+      // 历史流第 1 页：一张待付单 + 一张已结清的超时结束单。
+      listBody([owed, settled], 2),
+      arrearsBody(1, 3600),
+      // 待付查询第 1 页：同一批行，由它筛出待付那一张。
+      listBody([owed, settled], 2),
+    ])
+
+    expect(idsOf(page, 'activeOrders')).toEqual([10])
+    expect(idsOf(page, 'arrearsOrders')).toEqual([60])
+    // 卡片拿到的子集里带着待付金额 —— 「待付 ¥X」就是从这里画出来的。
+    expect((page.data.arrearsOrders as OrderSummary[])[0]).toMatchObject({ id: 60, unpaid: 3600 })
+    // ⚠️ 待付单不进「已结束」组（GLOSSARY「已结束订单」：不含待付订单）。
+    expect(idsOf(page, 'historyOrders')).toEqual([70])
+    expect(page.data.showArrearsGroup).toBe(true)
+    expect(page.data.arrearsGroupTitle).toBe(ARREARS_COPY.term)
+    expect(page.data.isEmpty).toBe(false)
+  })
+
+  it('⚠️ 待付口径 = 已交付 ∧ 未收 > 0：未取件的超时单 / 已结清 / 无欠费信息都不进待付组', async () => {
+    const notPicked = order({
+      id: 40,
+      status: 4,
+      startAt: '2025-04-01T09:00:00+08:00',
+      endAt: null,
+      unpaid: 2400,
+      paid: false,
+    })
+    const settled = order({ id: 41, status: 3, endAt: '2025-04-01T10:00:00+08:00', unpaid: 0, paid: true })
+    const unknown = order({ id: 42, status: 3, endAt: '2025-04-01T10:00:00+08:00' })
+    // 取件后、关门落定前 `status` 可能仍是 2（#82）：物已在用户手上，
+    // 它属于待付组，**不再算进行中** —— 否则同一张单会同时出现在两组里。
+    const pickedStillOpen = order({
+      id: 43,
+      status: 2,
+      startAt: '2025-04-01T08:00:00+08:00',
+      endAt: '2025-04-01T09:30:00+08:00',
+      unpaid: 1200,
+      paid: false,
+    })
+    const { page } = await enter([
+      listBody([pickedStillOpen], 1),
+      listBody([notPicked], 1),
+      listBody([settled, unknown], 2),
+      arrearsBody(1, 1200),
+      listBody([pickedStillOpen, notPicked, settled, unknown], 4),
+    ])
+
+    // 未取件的超时单进「进行中」（已超时），不进待付。
+    expect(idsOf(page, 'activeOrders')).toEqual([40])
+    expect(idsOf(page, 'arrearsOrders')).toEqual([43])
+    expect(idsOf(page, 'historyOrders')).toEqual([42, 41])
+    expect(page.data.showArrearsGroup).toBe(true)
+  })
+
+  it('⚠️ 汇总条「待付 2 笔 · ¥36.00」来自 13.25；0 笔时整组与汇总条都不渲染', async () => {
+    const owed = arrearsRow(60)
+    const withArrears = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody([owed], 1),
+      // N 与总额是服务端的事实（它比已加载的行更全）—— 不按渲染条数自己数。
+      arrearsBody(2, 3600),
+      listBody([owed], 1),
+    ])
+
+    expect(withArrears.page.data.showArrearsSummary).toBe(true)
+    // 逐字：N 与总额都来自 `13.25`（2 笔 / 3600 分），不是按已加载的那一行自己数。
+    expect(withArrears.page.data.arrearsSummaryText).toBe('待付 2 笔 · ¥36.00')
+
+    const noArrearsPage = await enter([listBody([], 0), listBody([], 0), listBody([], 0)])
+    expect(noArrearsPage.page.data.showArrearsGroup).toBe(false)
+    expect(noArrearsPage.page.data.showArrearsSummary).toBe(false)
+    expect(noArrearsPage.page.data.arrearsSummaryText).toBe('')
+  })
+
+  it('⚠️ 待付组有自己的查询循环：一页筛不满就继续翻，能翻到第 3 页之后的欠费单', async () => {
+    const historyPage = Array.from({ length: 10 }, (_, index) =>
+      order({ id: 100 - index, status: 3, endAt: '2025-04-01T10:00:00+08:00', payAmount: 1500 }),
+    )
+    const owed = arrearsRow(31)
+    const { wx, page } = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      // 历史流第 1 页就凑够 10 条，因此**它**不会再翻页。
+      listBody(historyPage, 40),
+      arrearsBody(1, 3600),
+      listBody([], 40),
+      listBody([], 40),
+      listBody([], 40),
+      // 第 4 页才凑出第一张待付单。
+      listBody([owed], 40),
+    ])
+
+    expect(idsOf(page, 'arrearsOrders')).toEqual([31])
+    expect(urlsOf(sentRequests(wx.request)).slice(-4)).toEqual([
+      HISTORY_PAGE(1),
+      HISTORY_PAGE(2),
+      HISTORY_PAGE(3),
+      HISTORY_PAGE(4),
+    ])
+  })
+
+  it('⚠️ 待付组还有下一页时给「还有更多待付订单」，点击继续翻**它自己的**下一页', async () => {
+    const settled10 = Array.from({ length: 10 }, (_, index) =>
+      order({
+        id: 200 - index,
+        status: 3,
+        endAt: '2025-04-01T10:00:00+08:00',
+        payAmount: 1500,
+        unpaid: 0,
+        paid: true,
+      }),
+    )
+    const owedFirst = Array.from({ length: 10 }, (_, index) => arrearsRow(100 - index))
+    const owedSecond = Array.from({ length: 10 }, (_, index) => arrearsRow(90 - index))
+    const { wx, page } = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody(settled10, 10),
+      arrearsBody(20, 72000),
+      listBody(owedFirst, 20),
+      // 首查之后的动作响应：待付组翻第 2 页。
+      listBody(owedSecond, 20),
+    ])
+
+    expect(page.data.showMoreArrears).toBe(true)
+    expect(page.data.moreArrearsLabel).toBe(ORDER_LIST_COPY.moreArrears)
+
+    ;(page.onMoreArrears as () => void)()
+    await settle()
+
+    expect(urlsOf(sentRequests(wx.request)).slice(-1)).toEqual([HISTORY_PAGE(2)])
+    expect(idsOf(page, 'arrearsOrders')).toEqual([
+      ...owedFirst.map((row) => row.id),
+      ...owedSecond.map((row) => row.id),
+    ])
+    expect(page.data.showMoreArrears).toBe(false)
+  })
+
+  it('⚠️ 待付卡没有主行动位：不渲染「取件」，也不加「结清」（#84 的事）', async () => {
+    const owed = arrearsRow(60)
+    const { wx, page } = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody([owed], 1),
+      arrearsBody(1, 3600),
+      listBody([owed], 1),
+    ])
+
+    ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 60 } })
+    expect(wx.navigateTo).not.toHaveBeenCalled()
+    expect(page.data.pickupOrder).toBe(null)
+
+    const wxml = listWxml()
+    expect(wxml).toContain('variant="arrears"')
+    const arrearsCard = wxml.match(/<order-card[^>]*variant="arrears"[^>]*>/)?.[0] ?? ''
+    expect(arrearsCard).not.toBe('')
+    expect(arrearsCard).not.toContain('bind:action')
+  })
+
+  it('⚠️ 汇总端点失败时列表照常：进行中与已结束仍在，只是没有汇总条', async () => {
+    const owed = arrearsRow(60)
+    const { page } = await enter([
+      listBody([order({ id: 1, status: 2, startAt: null })], 1),
+      listBody([], 0),
+      listBody([owed], 1),
+      networkFailure(),
+      listBody([owed], 1),
+    ])
+
+    expect(page.data.phase).toBe('ready')
+    expect(idsOf(page, 'activeOrders')).toEqual([1])
+    expect(idsOf(page, 'arrearsOrders')).toEqual([60])
+    expect(page.data.showArrearsGroup).toBe(true)
+    expect(page.data.showArrearsSummary).toBe(false)
+  })
+
+  it('⚠️ 跨页「去待付组」：意图在 onShow 被消费，读后即清，并滚到待付组', async () => {
+    const owed = arrearsRow(60)
+    const { wx, page } = await enter(
+      [listBody([], 0), listBody([], 0), listBody([owed], 1), arrearsBody(1, 3600), listBody([owed], 1)],
+      [],
+      { intent: 'arrears' },
+    )
+
+    expect(idsOf(page, 'arrearsOrders')).toEqual([60])
+    expect(wx.pageScrollTo).toHaveBeenCalledWith({ selector: '#order-list-arrears', duration: 0 })
+    // 意图是**一次性**的：列表页自己进来时不该被莫名其妙地滚动。
+    const intent = await import('../../miniprogram/utils/order-list-intent')
+    expect(intent.takeOrderListTab()).toBe(null)
+  })
+})
 
 describe('#66 订单列表 · 空 / 载 / 错互不混淆', () => {
   it('⚠️ 首屏失败是页内「订单加载失败 / 重试」，不是整页失败出口', async () => {
@@ -365,9 +658,7 @@ describe('#66 订单列表 · 空 / 载 / 错互不混淆', () => {
     const { wx, page } = await enter([networkFailure(), listBody([], 0)])
     expect(page.data.phase).toBe('loadFailed')
 
-    wx.request.mockImplementation(
-      respondInOrder([jsonResponse(listBody([], 0)), jsonResponse(listBody([], 0)), jsonResponse(listBody([], 0))]),
-    )
+    wx.request.mockImplementation(arrange([listBody([], 0), listBody([], 0), listBody([], 0)]))
     ;(page.onRetry as () => void)()
     await settle()
 
@@ -383,7 +674,7 @@ describe('#66 订单列表 · 空 / 载 / 错互不混淆', () => {
     ])
     expect(idsOf(page, 'activeOrders')).toEqual([1])
 
-    wx.request.mockImplementation(respondInOrder([networkFailure(), networkFailure()]))
+    wx.request.mockImplementation(arrange([networkFailure(), networkFailure()]))
     ;(page.onPullDownRefresh as () => void)()
     await settle()
 
@@ -399,7 +690,7 @@ describe('#66 订单列表 · 空 / 载 / 错互不混淆', () => {
       listBody([], 0),
     ])
 
-    wx.request.mockImplementation(respondInOrder([networkFailure(), networkFailure()]))
+    wx.request.mockImplementation(arrange([networkFailure(), networkFailure()]))
     ;(page.onShow as () => void)()
     await settle()
 
@@ -418,7 +709,7 @@ describe('#66 订单列表 · 空 / 载 / 错互不混淆', () => {
       listBody(first, 20),
     ])
 
-    wx.request.mockImplementation(respondInOrder([networkFailure()]))
+    wx.request.mockImplementation(arrange([networkFailure()]))
     ;(page.onReachBottom as () => void)()
     await settle()
 
@@ -427,7 +718,7 @@ describe('#66 订单列表 · 空 / 载 / 错互不混淆', () => {
     expect(idsOf(page, 'historyOrders')).toEqual(first.map((row) => row.id))
 
     wx.request.mockImplementation(
-      respondInOrder([jsonResponse(listBody([order({ id: 80, status: 3, endAt: '2025-04-01T10:00:00+08:00' })], 20))]),
+      arrange([listBody([order({ id: 80, status: 3, endAt: '2025-04-01T10:00:00+08:00' })], 20)]),
     )
     ;(page.onLoadMoreRetry as () => void)()
     await settle()
@@ -586,9 +877,7 @@ describe('#66 订单列表 · 卡片接线', () => {
     ])
 
     ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 1 } })
-    wx.request.mockImplementation(
-      respondInOrder([jsonResponse(listBody([], 0)), jsonResponse(listBody([], 0)), jsonResponse(listBody([], 0))]),
-    )
+    wx.request.mockImplementation(arrange([listBody([], 0), listBody([], 0), listBody([], 0)]))
     ;(page.onPickupRefresh as (event: unknown) => void)({ detail: { missing: false } })
     await settle()
 

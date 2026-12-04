@@ -42,6 +42,7 @@ import {
   RESERVATION_STATUS_LABELS,
   SCORE_LOGS_COPY,
   NEARBY_COPY,
+  ARREARS_COPY,
 } from '../../miniprogram/startup/copy'
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -174,6 +175,10 @@ const USER_VISIBLE_COPY_LITERALS: readonly string[] = [
   // ⚠️ `ORDER_LIST_COPY` —— `#66` 新增的导出。组标题 / 进行中「还有更多」/
   // 首屏失败与加载更多失败都是用户可见的字；漏加一次，列表页里写字面量就会一路绿灯。
   ...flattenCopy(ORDER_LIST_COPY),
+  // ⚠️ `ARREARS_COPY` —— `#83` 新增的导出。待付组的组标题、汇总条模板
+  // 与「还有更多待付订单」都是用户可见的字；漏加一次，订单列表或首页的
+  // 待付提示条里写字面量就会一路绿灯。
+  ...flattenCopy(ARREARS_COPY),
   // ⚠️ `RESERVATION_STATUS_LABELS` / `RESERVATION_LIST_COPY` / `RESERVATION_CREATE_COPY`
   // —— `#70` 新增的导出。五个预约状态标签、两个二次确认、爽约 / 失效归因与
   // 创建页的分组标题 / 校验句全部是用户可见的字；漏加一次，预约两页里写字面量
@@ -602,16 +607,29 @@ describe('#57 全局禁用词与等待页判断字段（spec §14.4 / §15）', 
     ).toEqual([])
   })
 
-  it('⚠️ `paid` / `openCommandIssued` 零引用（DTO 除外）—— 页面不得拿它们判态', () => {
+  it('⚠️ `paid` / `openCommandIssued` 零引用（DTO 与欠费读模型除外）—— 页面不得拿它们判态', () => {
     // 支付成功 ≠ 订单完成：结算由关门事件驱动。等待页只能从
     // `status` / `startAt` / `endAt` / `payAmount` 派生状态；`paid` 与
     // `openCommandIssued` 即使返回，也不证明门开没开、更不证明订单已结束。
-    // ⇒ 这两个字段只允许存在于 `types/` 的 DTO 声明里（契约形状），任何页面 /
-    //    组件 / api 代码引用它们都是把「支付回执」当成了「订单终局」。
+    //
+    // ⚠️⚠️ **`paid` 在契约里有两种含义，这条守卫只放行第二种**（#83 裁定 ②）：
+    //   • `13.11` / `13.24` 响应里的 `AppPayVO.paid` —— **支付回执**。它证明不了
+    //     物理世界发生了什么，页面 / 组件 / api 引用它仍然一律违规；
+    //   • `13.8` / `13.9` 订单行里的 `paid` —— **欠费读模型**
+    //     （后端按 `unpaid == null ? null : unpaid == 0` 算好下发）。它必须有人读，
+    //     否则「待付组」就只能靠猜。
+    //
+    // ⇒ 允许清单 = `miniprogram/types/`（DTO 声明）+ **一个** helper 文件
+    //   （`utils/order-amounts.ts`，欠费口径的唯一家）。**不放宽成目录**：
+    //   `utils/` 里出现第二处读 `paid`，就说明欠费判定长出了第二个家。
+    // ⇒ 页面 / 组件 / `api/` 一律不碰 `paid`：它们问 helper「这张单在待付组吗」，
+    //   而不是自己拿一个布尔去判门开没开、订单终局。
     const offenders: string[] = []
     const allowedPrefix = join(miniprogramDir, 'types') + '/'
+    const allowedFiles = [join(miniprogramDir, 'utils', 'order-amounts.ts')]
     for (const file of allSources()) {
       if (file.startsWith(allowedPrefix)) continue
+      if (allowedFiles.includes(file)) continue
       const code = stripComments(readFileSync(file, 'utf8'))
       for (const field of ['paid', 'openCommandIssued']) {
         const pattern = new RegExp(`\\b${field}\\b`)

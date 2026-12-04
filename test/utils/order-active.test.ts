@@ -26,7 +26,9 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     payAmount: null,
     estimatedAmount: null,
     pickupCode: null,
+    // `13.8` 的欠费读模型（ADR-0004 背景 4）—— 默认「没有欠费信息」。
     unpaid: null,
+    paid: null,
     ...overrides,
   }
 }

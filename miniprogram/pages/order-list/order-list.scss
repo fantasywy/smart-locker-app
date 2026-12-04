@@ -42,6 +42,21 @@ page {
 }
 
 // ---------------------------------------------------------------------------
+// 待付组的汇总条（#83）——「待付 N 笔 · ¥X」，贴在该组标题与卡片之间
+// ---------------------------------------------------------------------------
+// 浅绿底 + main 文字（token 注释：primary-tint 上的文字一律 main / sub）。
+.order-list__summary {
+  margin-bottom: v.$spacing-md;
+  padding: v.$spacing-md v.$spacing-lg;
+  color: v.$color-text-main;
+  font-size: v.$font-size-body;
+  font-weight: v.$font-weight-medium;
+  line-height: 1.5;
+  background: v.$color-primary-tint;
+  border-radius: v.$radius-card;
+}
+
+// ---------------------------------------------------------------------------
 // 「还有更多」/「加载失败，点击重试」—— 都是列表底部的整行按钮
 // ---------------------------------------------------------------------------
 .order-list__more {

@@ -25,7 +25,9 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     payAmount: null,
     estimatedAmount: 1800,
     pickupCode: '385214',
+    // `13.8` 的欠费读模型（ADR-0004 背景 4）—— 默认「没有欠费信息」。
     unpaid: null,
+    paid: null,
     ...overrides,
   }
 }
@@ -48,7 +50,8 @@ describe('utils/order-card —— 卡片子集只裁一次', () => {
       payAmount: null,
       estimatedAmount: 1800,
       // 未收要跟着进渲染模型：订单列表的卡点会把这张卡直接交给取件层，
-      // 而超时单的「本次应收」取的就是行上定格的 `unpaid`。
+      // 而超时单的「本次应收」取的就是行上定格的 `unpaid`；
+      // 待付组的卡片还要画「待付 ¥X」—— 金额也在 `unpaid` 里（#83）。
       unpaid: null,
       pickupCode: '385214',
       siteName: '万达广场店',
@@ -59,6 +62,8 @@ describe('utils/order-card —— 卡片子集只裁一次', () => {
     expect(card).not.toHaveProperty('orderNo')
     expect(card).not.toHaveProperty('lockerId')
     expect(card).not.toHaveProperty('cellType')
+    // 欠费的**判定**（`paid` 那个布尔）也不进渲染模型：组别由页面判过，卡片只画金额。
+    expect(card).not.toHaveProperty('paid')
   })
 
   it('两个页面都引用它，没有第二份 `cardOrderOf` 实现', () => {

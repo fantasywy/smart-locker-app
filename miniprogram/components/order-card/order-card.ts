@@ -1,11 +1,13 @@
-// **订单卡** —— 订单列表的 `active` / `history` 变体与首页的 `home` 变体（#66 / spec §6）。
+// **订单卡** —— 订单列表的 `active` / `arrears` / `history` 变体与首页的 `home` 变体
+// （#66 / spec §6，#83 起待付组用 `arrears`）。
 //
-// ## 一张卡，三种变体
+// ## 一张卡，四种变体
 //
 // | 变体 | 用在哪 | 不画什么 |
 // |---|---|---|
 // | `home` | 首页进行中订单区（#67） | 金额、主行动 |
 // | `active` | 订单列表「进行中」组 | —— |
+// | `arrears` | 订单列表「待付」组（#83） | 主行动（结清是 #84）、取件码 |
 // | `history` | 订单列表「已结束」组 | 主行动 |
 //
 // 状态标签与色档**只从 `utils/order-status.ts` 取**（九行判定 + 三档色）。
@@ -18,6 +20,8 @@
 //   • 已完成 / 超时结束 / 已结束：`cellNo · 取件时间`、无取件码、实付（超时结束用「已付」）、无行动；
 //   • 已退款：不显示金额（13.9 不下发退款额，把 `payAmount` 写成「实付」等于说钱没退）；
 //   • 已取消：不显示 `cellNo` 与时间（格口已释放，写了会指向一扇不属于他的门）。
+//   • 待付组（`arrears`）：金额只说「待付 ¥X」（取自 `unpaid`），**无行动** ——
+//     欠费单的物已经交付了，「取件」只会 `3002`；「结清」是 #84 的 AC，本票留空。
 //
 // ## 三条边界
 //
@@ -36,8 +40,8 @@ import { resolveOrderStatus } from '../../utils/order-status'
 import type { OrderStatusBadge } from '../../utils/order-status'
 import type { OrderCardOrder } from '../../types/orders'
 
-/** 三种版式 —— 只描述用途，不携带数据。 */
-type OrderCardVariant = 'home' | 'active' | 'history'
+/** 四种版式 —— 只描述用途，不携带数据。 */
+type OrderCardVariant = 'home' | 'active' | 'arrears' | 'history'
 
 /** 格口行里 `cellNo` 与时刻之间的分隔符 —— 标点不是文案。 */
 const CELL_SEPARATOR = ' · '
@@ -84,7 +88,9 @@ function isOrderCardOrder(value: unknown): value is OrderCardOrder {
 
 /** 变体收敛 —— 未知值按 `active` 处理（列表语境下最保守）。 */
 function variantOf(value: unknown): OrderCardVariant {
-  return value === 'home' ? 'home' : value === 'history' ? 'history' : 'active'
+  if (value === 'home') return 'home'
+  if (value === 'arrears') return 'arrears'
+  return value === 'history' ? 'history' : 'active'
 }
 
 /**
@@ -130,6 +136,8 @@ function showPickupCodeOf(
   status: OrderStatusBadge,
   variant: OrderCardVariant,
 ): boolean {
+  // 待付组的单**已经交付**：物在用户手上，格口早已释放，取件码没有用处。
+  if (variant === 'arrears') return false
   if (order.pickupCode === null || order.pickupCode === '') return false
   if (variant === 'home') return true
   return status.key === 'stored' || status.key === 'timeout'
@@ -143,6 +151,18 @@ function amountOf(
 ): { showAmount: boolean; amountLabel: string; amount: string } {
   const none = { showAmount: false, amountLabel: '', amount: '' }
   if (variant === 'home') return none
+
+  // 待付组：金额只有一个说法 —— 待付 ¥X，取自 `unpaid`。
+  // ⚠️ 它跨 `status 3` 与 `status 4` 两种终态，所以必须排在逐状态矩阵**之前**：
+  // 走下面的分支，超时结束单会说「已付」、已完成单会说「实付」，两句都是假话。
+  if (variant === 'arrears') {
+    if (order.unpaid === null) return none
+    return {
+      showAmount: true,
+      amountLabel: ORDER_COPY.unpaidLabel,
+      amount: formatMoney(order.unpaid),
+    }
+  }
 
   if (status.key === 'stored') {
     if (order.payAmount !== null) {
