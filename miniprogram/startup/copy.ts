@@ -1058,6 +1058,14 @@ export const WAITING_PAGE_COPY = {
 
   /** 重新开门失败轻提示 —— 逐字（没有收到结果，不承诺门开了）。 */
   reopenFailed: NO_RESULT_COPY,
+
+  /**
+   * 重新开门收到 `3002` 且这单**已超时未取件** —— 逐字，取件确认层共用同一句。
+   *
+   * ⚠️ 未定价的超时单在服务端是 fail-closed 的死路（唯一出口是管理端人工闭合），
+   * 所以这一屏既不再说「没收到结果」，也不留「重新开门」—— 再点一次必然再失败。
+   */
+  reopenManualRequired: '该订单需人工处理，请联系客服',
 } as const
 
 /**
@@ -1214,7 +1222,7 @@ export const PICKUP_SHEET_COPY = {
    * 所以这里既不说「状态已变化」，也不给重试按钮：含糊会换来用户站在柜前反复点一个
    * 永远不会成功的按钮。
    */
-  manualRequired: '该订单需人工处理，请联系客服',
+  manualRequired: WAITING_PAGE_COPY.reopenManualRequired,
 
   /** `3001` / `8003` —— 与订单页统一一句，逐字；关闭且来源页回列表。 */
   missing: ORDER_COPY.missingTitle,

@@ -739,6 +739,26 @@ describe('#63 等待页 · 取件停滞重新开门', () => {
     expect(detailRequests(wx)).toHaveLength(22)
   })
 
+  it('⚠️ 重新开门收到 3002 且这单已超时未取件 → 「需人工处理，请联系客服」，不提供重试', async () => {
+    const { wx, page, timers } = await enter(
+      { orderId: String(ORDER_ID), mode: 'pickup' },
+      [...Array.from({ length: 21 }, () => pickupWaitingBody()), businessError(3002)],
+    )
+    await tickPolls(timers, 20)
+    expect(viewOf(page).phase).toBe('stalled')
+    expect(viewOf(page).showReopen).toBe(true)
+
+    ;(page.onReopen as () => void)()
+    await timers.settle()
+
+    // 未定价的超时单在服务端是死路：如实说，并且把「重新开门」收掉。
+    expect(viewOf(page).phase).toBe('stalled')
+    expect(viewOf(page).stalledHint).toBe(WAITING_PAGE_COPY.reopenManualRequired)
+    expect(viewOf(page).showReopen).toBe(false)
+    expect(mocks.showToast).not.toHaveBeenCalledWith(WAITING_PAGE_COPY.reopenFailed)
+    expect(sentRequests(wx.request).filter((request) => request.url === PICKUP_URL)).toHaveLength(1)
+  })
+
   it('⚠️ 重新开门收到 3001（订单不存在）→ 直接进终局，不把它说成「没收到结果」', async () => {
     const { wx, page, timers } = await enter(
       { orderId: String(ORDER_ID), mode: 'pickup' },
