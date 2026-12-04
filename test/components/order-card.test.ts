@@ -16,7 +16,12 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installWxStub } from '../helpers/wx'
-import { ORDER_COPY, ORDER_STATUS_LABELS, PICKUP_SHEET_COPY } from '../../miniprogram/startup/copy'
+import {
+  ORDER_COPY,
+  ORDER_STATUS_LABELS,
+  PICKUP_SHEET_COPY,
+  SETTLE_COPY,
+} from '../../miniprogram/startup/copy'
 import type { OrderSummary } from '../../miniprogram/types/orders'
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -99,22 +104,35 @@ function instantiate(def: ComponentDefinition, current: OrderSummary): CardInsta
   return instance
 }
 
-/** 走一遍真实属性观察者 —— 断言看到的就是模板能拿到的渲染模型。 */
+/**
+ * 走一遍真实属性观察者 —— 断言看到的就是模板能拿到的渲染模型。
+ *
+ * `primaryAction` 是**宿主给的那颗按钮的词**（#84）：不传就是「这一行没有主行动」，
+ * 与真实模板里属性缺省（`''`）同义。
+ */
 async function render(
   current: OrderSummary,
   variant: 'home' | 'active' | 'history' | 'arrears',
+  primaryAction?: string,
 ): Promise<CardInstance> {
   const def = await loadComponent()
   const instance = instantiate(def, current)
   instance.data.variant = variant
+  if (primaryAction !== undefined) instance.data.primaryAction = primaryAction
   def.observers?.order?.call(instance, current)
   return instance
 }
 
 describe('#66 order-card · 入参与事件边界', () => {
-  it('⚠️ 属性只有 order / variant，事件只发 tap / action', async () => {
+  it('⚠️ 属性只有 order / variant / primaryAction，事件只发 tap / action', async () => {
     const definition = await loadComponent()
-    expect(Object.keys(definition.properties).sort()).toEqual(['order', 'variant'])
+    // `primaryAction` 是 #84 加的第三个属性：待付卡的「结清」由**宿主**给词，
+    // 卡片自己不从 `status` 推断任何 CTA（详见主行动矩阵里的那两条用例）。
+    expect(Object.keys(definition.properties).sort()).toEqual([
+      'order',
+      'primaryAction',
+      'variant',
+    ])
   })
 
   it('⚠️ 整卡点击与主行动都只发事件，组件自己不导航', async () => {
@@ -452,9 +470,10 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     expect(instance.data.showAction).toBe(false)
   })
 
-  it('⚠️ 待付卡（arrears 变体）：金额词只说「待付」，无主行动；时间格口照常', async () => {
-    // ⚠️ #83 里待付组的主行动位**留空**（结清是 #84 的 AC）；
-    // 而「取件」在这里是错的 —— 物已交付，`/pickup` 只会返 3002。
+  it('⚠️ 待付卡（arrears 变体）：金额词只说「待付」；时间格口照常；自己不给 CTA', async () => {
+    // ⚠️ 卡片对 `arrears` 变体**不派生任何主行动**：它既不知道「结清」这个词，
+    // 也不从 `status` 推断。物已交付，「取件」在这里是错的（`/pickup` 只会返 3002）。
+    // 真正的那颗按钮由宿主传 `primaryAction`（见下面两条用例）。
     const instance = await render(
       order({
         status: 3,
@@ -495,6 +514,54 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     expect(instance.data.amountLabel).toBe(ORDER_COPY.unpaidLabel)
     expect(instance.data.amount).toBe('¥24.00')
     expect(instance.data.showAction).toBe(false)
+  })
+
+  it('⚠️ 待付卡的「结清」由宿主给词：传了 primaryAction 才有那颗按钮，词逐字用宿主的', async () => {
+    const owed = order({
+      status: 3,
+      startAt: '2025-04-01T09:00:00+08:00',
+      endAt: '2025-04-01T10:30:00+08:00',
+      payAmount: null,
+      unpaid: 3600,
+      paid: false,
+    })
+
+    const withAction = await render(owed, 'arrears', SETTLE_COPY.action)
+    expect(withAction.data.showAction).toBe(true)
+    // 词来自宿主（`copy.ts` 的 `SETTLE_COPY.action`），组件里没有第二个「结清」字面量。
+    expect(withAction.data.actionLabel).toBe(SETTLE_COPY.action)
+    expect(withAction.data.actionLabel).toBe('结清')
+
+    // 没有宿主给词 ⇒ 没有主行动：待付组之外（或宿主还没接线时）不会凭空长出一颗按钮。
+    const withoutAction = await render(owed, 'arrears')
+    expect(withoutAction.data.showAction).toBe(false)
+    expect(withoutAction.data.actionLabel).toBe('')
+  })
+
+  it('⚠️ 主行动只发 action 事件（带 id）—— 组件不知道「结清」会去哪', async () => {
+    const instance = await render(
+      order({
+        status: 3,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: '2025-04-01T10:30:00+08:00',
+        payAmount: null,
+        unpaid: 3600,
+        paid: false,
+      }),
+      'arrears',
+      SETTLE_COPY.action,
+    )
+
+    instance.onCardAction()
+
+    expect(instance.triggerEvent).toHaveBeenCalledWith('action', { id: ORDER_ID })
+  })
+
+  it('⚠️ home 变体永不画主行动 —— 宿主传了 primaryAction 也不画', async () => {
+    const instance = await render(order({ status: 2, startAt: null }), 'home', SETTLE_COPY.action)
+
+    expect(instance.data.showAction).toBe(false)
+    expect(instance.data.actionLabel).toBe('')
   })
 
   it('⚠️ home 变体：无金额、无 CTA；有取件码就显示', async () => {

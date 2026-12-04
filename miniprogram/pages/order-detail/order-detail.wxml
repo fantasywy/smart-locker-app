@@ -136,7 +136,10 @@
   bind:refresh="onPickupRefresh"
 />
 
-<!-- 进行中的固定行动条：只有真实 CTA 才出现（待存入 / 已存入 / 已超时）。 -->
+<!--
+  固定行动条：只有真实 CTA 才出现（待存入 / 已存入 / 已超时 / 待付）。
+  待付单的主按钮是「结清」—— 它**不开门**，成功后就地刷新，这条随之消失。
+-->
 <view wx:if="{{ phase === 'ready' && showActionBar }}" class="detail__bar">
   <button
     class="detail__bar-primary"

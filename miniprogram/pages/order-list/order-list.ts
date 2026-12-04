@@ -39,8 +39,13 @@
 // 整卡 → 订单详情（`navigateTo`）；待存入 → 等待页（`navigateTo`，`mode=drop`）；
 // 已存入 / 已超时 → 打开共享 `pickup-sheet`。本页**不画支付界面**、不调 `13.11`；
 // 取件成功后由本页 `navigateTo` 等待页（列表是 tab 页，`redirectTo` 会把它拆掉）。
-// ⚠️ 待付卡的主行动位**留空**（#83）：物已交付，「取件」只会 `3002`；
-// 「结清」是 #84 的 AC，本票不画。
+// 待付 → 行内「结清」（#84）：**不开门、不导航**，成功后静默刷新，那一单掉回已结束组。
+//
+// ## 待付卡的主行动由**本页**给词（#84）
+//
+// 卡片不从 `status` 推断「这行该显示结清」—— 待付是派生视图（已交付 ∧ 未收 > 0），
+// 后端没有这个状态码。本页用 `utils/order-amounts.ts` 判过、把词（`SETTLE_COPY.action`）
+// 作为 `primary-action` 传下去，卡片只负责画 + 发 `action` 事件。
 //
 // ## 跨页「去待付组」
 //
@@ -52,12 +57,13 @@
 // ⚠️ 不缓存业务数据：每次 `onShow` / 下拉刷新都重置两条流，从 `api/` 重新取。
 
 import { getArrears, getOrders } from '../../api/orders'
-import { EMPTY_STATES, ORDER_LIST_COPY, PAGE_TITLES } from '../../startup/copy'
+import { EMPTY_STATES, ORDER_LIST_COPY, PAGE_TITLES, SETTLE_COPY } from '../../startup/copy'
 import { showToast } from '../../utils/feedback'
 import { mergeActiveOrders } from '../../utils/order-active'
 import { arrearsSummaryOf, isArrearsOrder } from '../../utils/order-amounts'
 import { cardOrderOf } from '../../utils/order-card'
 import { takeOrderListTab } from '../../utils/order-list-intent'
+import { settleOneOrder } from '../../utils/order-settle'
 import { isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
 import { ORDER_DETAIL_PATH, WAITING_PATH } from '../../utils/routes'
 import { scanToLocker } from '../../utils/scan-locker'
@@ -193,6 +199,13 @@ interface OrderListPageData {
   /** 首屏失败。 */
   loadFailedTitle: string
   retryLabel: string
+
+  /**
+   * 待付行的主行动词 —— 由本页传给卡片（`primary-action`），卡片不自己造词。
+   *
+   * ⚠️ 它只是**待付组**那一行的按钮：进行中的「开门取件」仍由卡片按状态派生。
+   */
+  settleActionLabel: string
 
   /** 取件层 —— 有值即打开；宿主只负责装配订单视图。 */
   pickupOrder: PickupOrder | null
@@ -600,12 +613,34 @@ async function loadMore(
   render(page, runtime)
 }
 
-/** 卡片主行动 —— 待存入去等待页，已存入 / 已超时打开共享取件层。 */
+/**
+ * 待付行结清 —— 成功静默刷新（这一单会掉回已结束组），**不导航、不开门**。
+ *
+ * ⚠️ 刷新走 `refreshAll('refresh')`：三组一起重取，界面上「待付组少一笔、已结束组
+ * 多一笔」是同一次渲染出来的，不会出现半秒里两边都有的中间态。
+ */
+async function settleArrearsRow(page: OrderListPageInstance, orderId: number): Promise<void> {
+  const outcome = await settleOneOrder(orderId)
+  if (!outcome.settled) return
+  await refreshAll(page, 'refresh')
+}
+
+/**
+ * 卡片主行动 —— 待付结清，待存入去等待页，已存入 / 已超时打开共享取件层。
+ *
+ * ⚠️ 待付行**先**判：物已交付，它在进行中 / 已结束里都找不到，也绝不能落到
+ * 取件层（`/pickup` 只会返 3002）。
+ */
 function onCardAction(page: OrderListPageInstance, event: { detail?: { id?: number } }): void {
   const id = event.detail?.id
   if (typeof id !== 'number') return
-  // ⚠️ 只在「进行中 / 已结束」里找：待付卡的主行动位在 #83 里是空的，
-  // 它的行**没有**任何取件入口 —— 物已交付，`/pickup` 只会返 3002。
+
+  const arrears = page.data.arrearsOrders.find((item) => item.id === id)
+  if (arrears !== undefined) {
+    void settleArrearsRow(page, arrears.id)
+    return
+  }
+
   const order = [...page.data.activeOrders, ...page.data.historyOrders].find((item) => item.id === id)
   if (order === undefined) return
 
@@ -676,6 +711,8 @@ Component<OrderListPageData, Record<string, never>, OrderListPageMethods, [], Re
 
     loadFailedTitle: ORDER_LIST_COPY.loadFailed,
     retryLabel: ORDER_LIST_COPY.retry,
+
+    settleActionLabel: SETTLE_COPY.action,
 
     pickupOrder: null,
   } as OrderListPageData,
@@ -762,7 +799,7 @@ Component<OrderListPageData, Record<string, never>, OrderListPageMethods, [], Re
       wx.navigateTo({ url: `/${ORDER_DETAIL_PATH}?id=${id}` })
     },
 
-    /** 卡内主行动 —— 待存入 → 等待页；已存入 / 已超时 → 共享取件层。 */
+    /** 卡内主行动 —— 待付 → 结清；待存入 → 等待页；已存入 / 已超时 → 共享取件层。 */
     onCardAction(event: { detail?: { id?: number } }): void {
       onCardAction(this as unknown as OrderListPageInstance, event)
     },

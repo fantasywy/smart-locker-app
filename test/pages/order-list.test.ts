@@ -1,4 +1,5 @@
-// **订单列表页** 的验收 —— ticket #66 / spec #57 §1 + §6 + §14，ticket #83 起三分组。
+// **订单列表页** 的验收 —— ticket #66 / spec #57 §1 + §6 + §14，ticket #83 起三分组，
+// ticket #84 起待付行可结清（一次一笔、不开门、成功后掉回已结束组）。
 //
 // 本文件只驱动页面级行为 seam：`Component()` 定义 + 生命周期 + `wx.request` 响应。
 // 断言的是：用户看到哪三组、顺序与卡片变体；三类流分页怎么发请求、怎么去重；
@@ -14,7 +15,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installWxStub, jsonResponse, networkFailure } from '../helpers/wx'
-import { respondInOrder, sentRequests, urlsOf } from '../helpers/http'
+import { requestsTo, respondInOrder, sentRequests, urlsOf } from '../helpers/http'
 import { BASE_URL } from '../../miniprogram/request/config'
 import {
   ARREARS_COPY,
@@ -23,6 +24,7 @@ import {
   ORDER_LIST_PATH,
   ORDER_STATUS_LABELS,
   PAGE_TITLES,
+  SETTLE_COPY,
 } from '../../miniprogram/startup/copy'
 import { LOCKER_PATH, ORDER_DETAIL_PATH, WAITING_PATH } from '../../miniprogram/utils/routes'
 import type { OrderSummary } from '../../miniprogram/types/orders'
@@ -51,6 +53,9 @@ const ACTIVE_4 = `${LIST_URL}?status=4&pageSize=20`
 const HISTORY_PAGE = (page: number): string => `${LIST_URL}?pageSize=10&page=${page}`
 /** `13.25` 待付汇总 —— 顶层路径、无参数。 */
 const ARREARS_URL = `${BASE_URL}/api/app/v1/arrears`
+
+/** `13.24` 结清 —— `POST /orders/:id/settle`，无请求体。 */
+const SETTLE_URL = (id: number): string => `${LIST_URL}/${id}/settle`
 
 /**
  * 一份 `13.8` 行形状的订单；每个用例只覆盖它要测的字段。
@@ -85,6 +90,61 @@ function listBody(rows: OrderSummary[], total = rows.length): Record<string, unk
 /** `13.25` 待付汇总的形状 —— `{orderCount, totalUnpaid}`，无欠费是 `0 / 0`。 */
 function arrearsBody(orderCount: number, totalUnpaid: number): Record<string, unknown> {
   return { code: 0, message: 'ok', data: { orderCount, totalUnpaid } }
+}
+
+/**
+ * `13.24` 结清成功 —— 与 `13.11` 同形的支付回执（`AppPayVO`），`openCommandIssued` 恒 `false`。
+ *
+ * ⚠️ 页面**一个字段都不读**：它只关心「钱有没有了掉」，而那件事由 `result.ok` 决定。
+ */
+function settleBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    code: 0,
+    message: 'ok',
+    data: {
+      payNo: 'P-1',
+      payAmount: 3600,
+      channel: 1,
+      paidAt: '2025-04-01T10:40:00+08:00',
+      orderStatus: 3,
+      paid: true,
+      openCommandIssued: false,
+      ...overrides,
+    },
+  }
+}
+
+/** 结清之后的那一行 —— 未收归零、`paid` 转 true，于是它不再是待付单。 */
+function settledRow(id: number, payAmount = 3600): OrderSummary {
+  return order({
+    id,
+    status: 3,
+    startAt: '2025-04-01T09:00:00+08:00',
+    endAt: '2025-04-01T10:30:00+08:00',
+    payAmount,
+    unpaid: 0,
+    paid: true,
+  })
+}
+
+/**
+ * 结清成功后那次**静默刷新**的五条响应（三条原有流 + 汇总 + 待付页 1）。
+ *
+ * ⚠️ 顺序就是 `refreshAll` 的顺序：`status=2` → `status=4` → 历史页 1 →
+ * 汇总 + 待付页 1（后两条同一 tick 发出，按调用顺序到达）。
+ */
+function refreshedAfterSettle(
+  historyRows: OrderSummary[],
+  arrearsRows: OrderSummary[],
+  arrearsTotal = arrearsRows.length,
+): ArrangedResponse[] {
+  return [
+    listBody([], 0),
+    listBody([], 0),
+    listBody(historyRows, historyRows.length),
+    arrearsBody(arrearsTotal, arrearsTotal === 0 ? 0 : 3600),
+    listBody(arrearsRows, arrearsTotal),
+  ]
 }
 
 /**
@@ -587,7 +647,7 @@ describe('#83 订单列表 · 待付组（三分组）', () => {
     expect(page.data.showMoreArrears).toBe(false)
   })
 
-  it('⚠️ 待付卡没有主行动位：不渲染「取件」，也不加「结清」（#84 的事）', async () => {
+  it('⚠️ 待付卡的主行动位是「结清」，**不是**「取件」—— 词由宿主给（#84）', async () => {
     const owed = arrearsRow(60)
     const { wx, page } = await enter([
       listBody([], 0),
@@ -595,17 +655,24 @@ describe('#83 订单列表 · 待付组（三分组）', () => {
       listBody([owed], 1),
       arrearsBody(1, 3600),
       listBody([owed], 1),
+      // 点下去走的是结清（不是取件），所以这里编排一次结清 + 它的静默刷新。
+      settleBody(),
+      ...refreshedAfterSettle([settledRow(60)], []),
     ])
 
+    // 物已交付：`/pickup` 只会 3002，所以待付行**不得**打开取件层。
     ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 60 } })
+    await settle()
     expect(wx.navigateTo).not.toHaveBeenCalled()
     expect(page.data.pickupOrder).toBe(null)
 
     const wxml = listWxml()
-    expect(wxml).toContain('variant="arrears"')
     const arrearsCard = wxml.match(/<order-card[^>]*variant="arrears"[^>]*>/)?.[0] ?? ''
     expect(arrearsCard).not.toBe('')
-    expect(arrearsCard).not.toContain('bind:action')
+    // 行动位存在、绑在 action 事件上、词来自 `SETTLE_COPY`（宿主传，卡片不推断）。
+    expect(arrearsCard).toContain('bind:action="onCardAction"')
+    expect(arrearsCard).toContain('primary-action="{{ settleActionLabel }}"')
+    expect(page.data.settleActionLabel).toBe(SETTLE_COPY.action)
   })
 
   it('⚠️ 汇总端点失败时列表照常：进行中与已结束仍在，只是没有汇总条', async () => {
@@ -638,6 +705,121 @@ describe('#83 订单列表 · 待付组（三分组）', () => {
     // 意图是**一次性**的：列表页自己进来时不该被莫名其妙地滚动。
     const intent = await import('../../miniprogram/utils/order-list-intent')
     expect(intent.takeOrderListTab()).toBe(null)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #84 结清一笔
+// ---------------------------------------------------------------------------
+
+describe('#84 订单列表 · 待付行结清', () => {
+  it('⚠️ 行内「结清」→ POST /orders/:id/settle；成功：一句「已结清」+ 静默刷新，该单掉回已结束组', async () => {
+    const owed = arrearsRow(60)
+    const settled = settledRow(60)
+    const { wx, page } = await enter([
+      // 首查：两条进行中流 + 历史页 1 + 汇总 + 待付页 1
+      listBody([], 0),
+      listBody([], 0),
+      listBody([owed], 1),
+      arrearsBody(1, 3600),
+      listBody([owed], 1),
+      // 点「结清」之后：结清响应 + 那次静默刷新的五条
+      settleBody(),
+      ...refreshedAfterSettle([settled], []),
+    ])
+
+    expect(idsOf(page, 'arrearsOrders')).toEqual([60])
+
+    ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 60 } })
+    await settle()
+
+    // 一次只结一笔：恰好一条 POST，且**无请求体**（金额永远服务端算）。
+    const posts = requestsTo(sentRequests(wx.request), SETTLE_URL(60))
+    expect(posts).toHaveLength(1)
+    expect(posts[0]?.method).toBe('POST')
+    expect(posts[0]?.data).toBeUndefined()
+
+    expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.success)
+    // 静默刷新把这一单画到该去的地方：待付组空了，它回到已结束组。
+    expect(idsOf(page, 'arrearsOrders')).toEqual([])
+    expect(idsOf(page, 'historyOrders')).toEqual([60])
+    expect(page.data.showArrearsGroup).toBe(false)
+
+    // 结清**不开门**：零开门请求、不跳等待页、不打开取件层。
+    expect(urlsOf(sentRequests(wx.request)).some((url) => url.includes('/pickup'))).toBe(false)
+    expect(wx.navigateTo).not.toHaveBeenCalled()
+    expect(wx.redirectTo).not.toHaveBeenCalled()
+    expect(page.data.pickupOrder).toBe(null)
+  })
+
+  it('⚠️ 重复提交：3002「已结清，无待付金额」按**成功**处理 —— 一句「已结清」+ 静默刷新，不报错、不重试', async () => {
+    const owed = arrearsRow(60)
+    const { wx, page } = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody([owed], 1),
+      arrearsBody(1, 3600),
+      listBody([owed], 1),
+      // 服务端逐字：钱一分没多扣，只是响应不幂等。
+      { code: 3002, message: '已结清，无待付金额', data: null },
+      ...refreshedAfterSettle([settledRow(60)], []),
+    ])
+
+    ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 60 } })
+    await settle()
+
+    // 用户想做的事已经达成 —— 只说一句成功，没有第二种提示。
+    expect(mocks.showToast).toHaveBeenCalledTimes(1)
+    expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.success)
+    // 「已结清」三个字就是识别这条 3002 的判据（协议锚点，改文案要同步改后端口径）。
+    expect(SETTLE_COPY.success).toBe('已结清')
+    // 不重试：恰好一条 POST。
+    expect(requestsTo(sentRequests(wx.request), SETTLE_URL(60))).toHaveLength(1)
+    // 该刷的还是要刷：这一单同样掉回已结束组。
+    expect(idsOf(page, 'arrearsOrders')).toEqual([])
+    expect(idsOf(page, 'historyOrders')).toEqual([60])
+  })
+
+  it('⚠️ 其它 3002（非交付型闭合 / 欠费不可计算）按**失败**归因呈现：服务端那句，不刷新', async () => {
+    const owed = arrearsRow(60)
+    const { wx, page } = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody([owed], 1),
+      arrearsBody(1, 3600),
+      listBody([owed], 1),
+      { code: 3002, message: '订单尚未闭合', data: null },
+    ])
+
+    ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 60 } })
+    await settle()
+
+    // 同码不同因：这一种是**真的没办成**，说服务端那句，不说「已结清」。
+    expect(mocks.showToast).toHaveBeenCalledTimes(1)
+    expect(mocks.showToast).toHaveBeenCalledWith('订单尚未闭合')
+    // 失败不刷新：这一单还留在待付组（用户可再点一次）。
+    expect(idsOf(page, 'arrearsOrders')).toEqual([60])
+    expect(sentRequests(wx.request)).toHaveLength(6)
+  })
+
+  it('⚠️ 网络失败：一句「没收到结果」+ **不自动重试**（结清不是资金幂等响应）', async () => {
+    const owed = arrearsRow(60)
+    const { wx, page } = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody([owed], 1),
+      arrearsBody(1, 3600),
+      listBody([owed], 1),
+      networkFailure(),
+    ])
+
+    ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 60 } })
+    await settle()
+
+    expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.failed)
+    // 不重试：用户要再点一次；重入时服务端会说「已结清」，那才走成功态。
+    expect(requestsTo(sentRequests(wx.request), SETTLE_URL(60))).toHaveLength(1)
+    expect(idsOf(page, 'arrearsOrders')).toEqual([60])
   })
 })
 

@@ -7,7 +7,7 @@
 // |---|---|---|
 // | `home` | 首页进行中订单区（#67） | 金额、主行动 |
 // | `active` | 订单列表「进行中」组 | —— |
-// | `arrears` | 订单列表「待付」组（#83） | 主行动（结清是 #84）、取件码 |
+// | `arrears` | 订单列表「待付」组（#83 / #84） | 取件码、**自己派生的**主行动 |
 // | `history` | 订单列表「已结束」组 | 主行动 |
 //
 // 状态标签与色档**只从 `utils/order-status.ts` 取**（九行判定 + 三档色）。
@@ -20,16 +20,21 @@
 //   • 已完成 / 超时结束 / 已结束：`cellNo · 取件时间`、无取件码、实付（超时结束用「已付」）、无行动；
 //   • 已退款：不显示金额（13.9 不下发退款额，把 `payAmount` 写成「实付」等于说钱没退）；
 //   • 已取消：不显示 `cellNo` 与时间（格口已释放，写了会指向一扇不属于他的门）。
-//   • 待付组（`arrears`）：金额只说「待付 ¥X」（取自 `unpaid`），**无行动** ——
-//     欠费单的物已经交付了，「取件」只会 `3002`；「结清」是 #84 的 AC，本票留空。
+//   • 待付组（`arrears`）：金额只说「待付 ¥X」（取自 `unpaid`），行动位**由宿主给词**
+//     （`primaryAction`）—— 欠费单的物已经交付了，「取件」只会 `3002`；而「该不该结清」
+//     是宿主用 `utils/order-amounts.ts` 判过的派生视图，卡片拿不到那个判定，也不该拿。
 //
-// ## 三条边界
+// ## 四条边界
 //
 // 1. **组件不导航**：整卡点击只发 `tap`，卡内主行动只发 `action`。去向由宿主决定
 //    （列表卡进详情 / 等待页 / 打开共享取件层），组件不知道当前页面栈。
 // 2. **主行动 `catchtap`**：不冒泡到整卡，否则点「开门取件」会先跳详情。
 // 3. **不搬 `orderNo` / `payNo` / `channel`**：这些字段在 DTO 里如实存在，
 //    但卡片 `data` 一个都不接 —— 少搬一个字段就少一条上屏的路。
+// 4. **待付行的主行动由宿主给词**（`primaryAction`）：卡片不从 `status` 推断「这行该
+//    显示结清」—— 待付是**派生视图**（已交付 ∧ 未收 > 0），后端没有这个状态码，
+//    拿状态码去猜只会让一张「已完成」的单长出它不该有的按钮。宿主判过之后把词传进来，
+//    卡片只负责画 + 发事件。
 //
 // ⚠️ 本组件是纯展示 + 两个事件：不读 storage、不发请求、不碰 `wx.*`。
 
@@ -71,7 +76,7 @@ interface OrderCardData {
 }
 
 interface OrderCardInstance {
-  data: OrderCardData & { order?: unknown; variant?: string }
+  data: OrderCardData & { order?: unknown; variant?: string; primaryAction?: unknown }
   setData(patch: Partial<OrderCardData>): void
   triggerEvent(name: string, detail?: Record<string, unknown>): void
 }
@@ -209,11 +214,23 @@ function amountOf(
   return none
 }
 
-/** 主行动 —— 只给 `active` 变体；`status=1` 兜底与历史单都没有 CTA。 */
+/**
+ * 主行动 —— 两种来源，**宿主优先**。
+ *
+ * 1. **宿主给的词**（`primaryAction`，非空时生效）：待付行的「结清」是宿主判过的
+ *    派生视图（`utils/order-amounts.ts`），卡片拿不到那个判定、也不该拿；
+ * 2. **本组件按状态派生**：只有 `active` 变体、且状态真的有 CTA 时出现。
+ *
+ * ⚠️ `home` 变体**永远不画主行动**，宿主传了词也不画 —— 首页卡只是一条指路
+ * （点整卡进详情），在它上面再放一颗动作按钮会让「点哪儿」变成一道选择题。
+ */
 function actionOf(
   status: OrderStatusBadge,
   variant: OrderCardVariant,
+  hostAction: string,
 ): { showAction: boolean; actionLabel: string } {
+  if (variant === 'home') return { showAction: false, actionLabel: '' }
+  if (hostAction !== '') return { showAction: true, actionLabel: hostAction }
   if (variant !== 'active') return { showAction: false, actionLabel: '' }
   if (status.key === 'waitingDrop') {
     return { showAction: true, actionLabel: ORDER_COPY.continueWaiting }
@@ -225,10 +242,14 @@ function actionOf(
 }
 
 /** 把一行 `13.8` 订单落成渲染模型。 */
-function viewOf(order: OrderCardOrder, variant: OrderCardVariant): Partial<OrderCardData> {
+function viewOf(
+  order: OrderCardOrder,
+  variant: OrderCardVariant,
+  hostAction: string,
+): Partial<OrderCardData> {
   const status = resolveOrderStatus(order.status, order.startAt, order.endAt)
   const amount = amountOf(order, status, variant)
-  const action = actionOf(status, variant)
+  const action = actionOf(status, variant, hostAction)
 
   return {
     siteName: order.siteName,
@@ -243,14 +264,22 @@ function viewOf(order: OrderCardOrder, variant: OrderCardVariant): Partial<Order
   }
 }
 
-/** 观察者共用：`order` / `variant` 任一变化都重画一次。 */
+/** 宿主给的行动词 —— 属性来自外部，形状不可信；非字符串一律当「没有」。 */
+function hostActionOf(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+/** 观察者共用：`order` / `variant` / `primaryAction` 任一变化都重画一次。 */
 function refresh(
   instance: OrderCardInstance,
   order: unknown,
   variant: unknown,
+  hostAction: unknown,
 ): void {
   const currentOrder = order === undefined ? instance.data.order : order
   const currentVariant = variant === undefined ? instance.data.variant : variant
+  const currentAction =
+    hostAction === undefined ? hostActionOf(instance.data.primaryAction) : hostActionOf(hostAction)
   if (!isOrderCardOrder(currentOrder)) {
     currentOrders.delete(instance)
     instance.setData({
@@ -269,7 +298,7 @@ function refresh(
     return
   }
   currentOrders.set(instance, currentOrder)
-  instance.setData(viewOf(currentOrder, variantOf(currentVariant)))
+  instance.setData(viewOf(currentOrder, variantOf(currentVariant), currentAction))
 }
 
 /** 两个事件共用：只带订单 id，不带任何业务内容。 */
@@ -286,10 +315,20 @@ Component({
       type: Object,
       value: {},
     },
-    /** 版式：`home` / `active` / `history`。 */
+    /** 版式：`home` / `active` / `history` / `arrears`。 */
     variant: {
       type: String,
       value: 'active',
+    },
+    /**
+     * 宿主给的行动词 —— 非空即渲染那颗按钮（`home` 变体除外）。
+     *
+     * ⚠️ 待付行的「结清」只能从**这里**进来：卡片不从 `status` 推断（见文件头边界 4）。
+     * 空串是缺省值，含义是「这一行没有主行动」—— 不是「用默认词」。
+     */
+    primaryAction: {
+      type: String,
+      value: '',
     },
   },
 
@@ -310,10 +349,13 @@ Component({
 
   observers: {
     order(order: unknown): void {
-      refresh(this as unknown as OrderCardInstance, order, undefined)
+      refresh(this as unknown as OrderCardInstance, order, undefined, undefined)
     },
     variant(variant: unknown): void {
-      refresh(this as unknown as OrderCardInstance, undefined, variant)
+      refresh(this as unknown as OrderCardInstance, undefined, variant, undefined)
+    },
+    primaryAction(action: unknown): void {
+      refresh(this as unknown as OrderCardInstance, undefined, undefined, action)
     },
   },
 
@@ -324,7 +366,13 @@ Component({
       const current = instance.data.order
       if (!isOrderCardOrder(current)) return
       currentOrders.set(instance, current)
-      instance.setData(viewOf(current, variantOf(instance.data.variant)))
+      instance.setData(
+        viewOf(
+          current,
+          variantOf(instance.data.variant),
+          hostActionOf(instance.data.primaryAction),
+        ),
+      )
     },
   },
 
