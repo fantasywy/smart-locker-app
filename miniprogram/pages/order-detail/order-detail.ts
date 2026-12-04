@@ -422,7 +422,8 @@ function primaryActionOf(flags: PrimaryActionFlags): {
 } {
   if (flags.blocked) return { kind: '', label: '' }
   const match = PRIMARY_ACTION_ORDER.find((entry) => entry.when(flags))
-  return match === undefined ? { kind: '', label: '' } : { kind: match.kind, label: PRIMARY_ACTIONS[match.kind] }
+  if (match === undefined) return { kind: '', label: '' }
+  return { kind: match.kind, label: PRIMARY_ACTIONS[match.kind] }
 }
 
 /** 主行动 / 取消 / 历史单出口 —— 每个判定只算一次，避免「按钮文案」与「点击去向」分叉。 */
