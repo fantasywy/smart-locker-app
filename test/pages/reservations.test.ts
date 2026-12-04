@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installWxStub, jsonResponse, networkFailure } from '../helpers/wx'
-import { requestsTo, respondInOrder, sentRequests } from '../helpers/http'
+import { requestsTo, respondInOrder, sentRequests, urlsOf } from '../helpers/http'
 import type { InstalledWxStub, WxRequestOptions } from '../helpers/wx'
 import { installFakeTimers } from '../helpers/timers'
 import { BASE_URL } from '../../miniprogram/request/config'
@@ -21,6 +21,7 @@ import { RESERVATIONS_PATH } from '../../miniprogram/api/reservations'
 import {
   EMPTY_STATES,
   LOCKER_PAGE_COPY,
+  ORDER_LIST_PATH,
   PAGE_TITLES,
   PROFILE_COPY,
   RESERVATION_CREATE_COPY,
@@ -47,6 +48,14 @@ vi.mock('../../miniprogram/utils/feedback', () => ({
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
 
+/** `13.25` 待付汇总 —— 弹窗里的笔数取它。 */
+const ARREARS_URL = `${BASE_URL}/api/app/v1/arrears`
+
+/** 一份契约形状的 `13.25` 响应体。 */
+function arrearsBody(orderCount: number, totalUnpaid = 0): ReturnType<typeof jsonResponse> {
+  return jsonResponse({ code: 0, message: 'ok', data: { orderCount, totalUnpaid } })
+}
+
 /** 剥掉注释后的源码 —— 结构断言读它（注释里讨论契约与不展示项是必要的）。 */
 function stripComments(source: string): string {
   return source
@@ -59,6 +68,11 @@ const pageSource = (name: string): string =>
   stripComments(readFileSync(join(repoRoot, 'miniprogram', 'pages', name, `${name}.ts`), 'utf8'))
 const pageWxml = (name: string): string =>
   stripComments(readFileSync(join(repoRoot, 'miniprogram', 'pages', name, `${name}.wxml`), 'utf8'))
+/** 页面的 `usingComponents` —— 反馈宿主光有标签还不够，组件没注册就静默不渲染。 */
+const pageJson = (name: string): { usingComponents?: Record<string, string> } =>
+  JSON.parse(
+    readFileSync(join(repoRoot, 'miniprogram', 'pages', name, `${name}.json`), 'utf8'),
+  ) as { usingComponents?: Record<string, string> }
 
 /** 一份契约形状的 `13.13` 行。 */
 function reservation(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -810,5 +824,172 @@ describe('#70 预约创建 · 工程约束', () => {
     const source = pageSource('reservation-create')
     expect(source).not.toMatch(/getStorageSync|setStorageSync|removeStorageSync|getStorage/)
     expect(source).not.toMatch(/url:\s*['"`]\/?pages\//)
+  })
+})
+
+// #85：有欠费的用户在「创建预约」与「开始使用预约」这两下被服务端拦下（`5005`）。
+//
+// 断言只落在**外部行为**上：点了之后发出了哪些请求（含「点击前一次都没查过汇总」）、
+// 弹窗说了什么、按了去哪、以及按钮从未因欠费被提前置灰 ——
+// 「能不能下单」只由服务端裁决（ADR-0004 §6）。
+// 「受限」（`5004`，账号级状态）与「有欠费」（单笔校验被拒）必须是两句不同的话。
+describe('#85 预约创建 · 有欠费拦新预约（5005）', () => {
+  const CREATE_URL = `${BASE_URL}${RESERVATIONS_PATH}`
+
+  it('⚠️ 5005 → 弹窗「你有 3 笔待付，请先结清」+「去结清」；**不是**「受限」那句', async () => {
+    mocks.confirm.mockResolvedValue(false)
+    const { wx, page } = await mountCreate([
+      jsonResponse({ code: 5005, message: '存在未结清费用，请先结清', data: null }),
+      arrearsBody(3, 1800),
+    ])
+
+    selectAll(page)
+    page.onSubmit?.()
+    await settle()
+
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    expect(mocks.confirm).toHaveBeenCalledWith({
+      message: '你有 3 笔待付，请先结清',
+      confirmText: '去结清',
+      cancelText: '取消',
+    })
+    // 页内一行红字：同一句人话，且**不是**受限那句、也不是服务端 message。
+    expect(page.data.submitError).toBe('你有 3 笔待付，请先结清')
+    expect(page.data.submitError).not.toBe(PROFILE_COPY.restrictedBody)
+    expect(page.data.submitError).not.toContain('存在未结清费用')
+    // 取消 ⇒ 留在本页，选择没被清空、没跳转。
+    expect(page.data.submitting).toBe(false)
+    expect(page.data.selectedCellType).toBe(2)
+    expect(wx.redirectTo).not.toHaveBeenCalled()
+    expect(wx.switchTab).not.toHaveBeenCalled()
+  })
+
+  it('⚠️ 点击前不查待付汇总；提交中防抖解开、按钮不因欠费置灰', async () => {
+    mocks.confirm.mockResolvedValue(false)
+    const { wx, page } = await mountCreate([
+      jsonResponse({ code: 5005, message: '存在未结清费用，请先结清', data: null }),
+      arrearsBody(1, 600),
+    ])
+
+    selectAll(page)
+    expect(requestsTo(sentRequests(wx.request), ARREARS_URL)).toHaveLength(0)
+
+    page.onSubmit?.()
+    await settle()
+
+    // 顺序即语义：先提交预约、被 5005 拦下、**之后**才去取笔数。
+    expect(urlsOf(sentRequests(wx.request))).toEqual([CREATE_URL, ARREARS_URL])
+    expect(page.data.submitting).toBe(false)
+    // 源码层：提交按钮的 disabled 只由 submitting 驱动，不由「有没有欠费」驱动。
+    expect(pageWxml('reservation-create')).toMatch(/disabled="\{\{ submitting \}\}"/)
+    expect(pageSource('reservation-create')).not.toContain('getArrears')
+  })
+
+  it('⚠️ 模板带反馈宿主、且页面注册了它 —— 缺一项，Vant 找不到 `#van-dialog` 就静默不弹', async () => {
+    await mountCreate([])
+    expect(pageWxml('reservation-create')).toContain('<van-dialog id="van-dialog" />')
+    expect(pageJson('reservation-create').usingComponents?.['van-dialog']).toBe(
+      '@vant/weapp/dialog/index',
+    )
+  })
+
+  it('⚠️「去结清」⇒ 先设意图、再 switchTab 订单 tab', async () => {
+    mocks.confirm.mockResolvedValue(true)
+    const { wx, page } = await mountCreate([
+      jsonResponse({ code: 5005, message: '存在未结清费用，请先结清', data: null }),
+      arrearsBody(2, 900),
+    ])
+    wx.switchTab.mockImplementation(() => {})
+
+    selectAll(page)
+    page.onSubmit?.()
+    await settle()
+
+    expect(wx.switchTab.mock.calls.map((call) => (call[0] as { url: string }).url)).toEqual([
+      `/${ORDER_LIST_PATH}`,
+    ])
+    // ⚠️ 意图模块必须在 `mountCreate()`（`loadPage()` 里 `vi.resetModules()`）之后取。
+    const intent = await import('../../miniprogram/utils/order-list-intent')
+    expect(intent.takeOrderListTab()).toBe('arrears')
+  })
+})
+
+describe('#85 开始使用预约 · 有欠费被拦（5005）', () => {
+  it('⚠️ 模板带反馈双宿主、且都注册了 —— 缺一项，提示与弹窗都会静默不出现', async () => {
+    await mountList([listBody([])])
+    const wxml = pageWxml('reservation-list')
+    expect(wxml).toContain('<van-toast id="van-toast" />')
+    expect(wxml).toContain('<van-dialog id="van-dialog" />')
+    const components = pageJson('reservation-list').usingComponents
+    expect(components?.['van-toast']).toBe('@vant/weapp/toast/index')
+    expect(components?.['van-dialog']).toBe('@vant/weapp/dialog/index')
+  })
+
+  it('⚠️ 5005 → 动作点 toast 一句人话 + 弹窗带笔数；按钮仍在、不刷新、不跳转', async () => {
+    // ⚠️ 一次动作里有**两个**确认弹窗：开始使用（选 true）+ 欠费出口（选 false）。
+    mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    const { wx, page } = await mountList([
+      listBody([reservation({ id: 301 })]),
+      jsonResponse({ code: 5005, message: '存在未结清费用，请先结清', data: null }),
+      arrearsBody(4, 2400),
+    ])
+
+    page.onStartUse?.({ currentTarget: { dataset: { id: 301 } } })
+    await settle()
+
+    // 弹窗（本页既有形态是 toast，两者说的是同一句 → 一个出口）。
+    expect(mocks.confirm).toHaveBeenCalledWith({
+      message: '你有 4 笔待付，请先结清',
+      confirmText: '去结清',
+      cancelText: '取消',
+    })
+    // 取消后留下这句（toast 是本页失败的动作点形态），且与「受限」分开。
+    expect(mocks.showToast).toHaveBeenCalledWith('你有 4 笔待付，请先结清')
+    expect(mocks.showToast).not.toHaveBeenCalledWith(PROFILE_COPY.restrictedBody)
+    // 按钮仍在可点；预约没变化，所以不重拉列表。
+    expect(cardsOf(page)[0]?.showStart).toBe(true)
+    expect(listRequests(wx)).toHaveLength(1)
+    expect(wx.redirectTo).not.toHaveBeenCalled()
+  })
+
+  it('⚠️ 汇总端点失败 ⇒ 仍然弹窗，降级为不带笔数的一句', async () => {
+    mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    const { page } = await mountList([
+      listBody([reservation({ id: 301 })]),
+      jsonResponse({ code: 5005, message: '存在未结清费用，请先结清', data: null }),
+      networkFailure(),
+    ])
+
+    page.onStartUse?.({ currentTarget: { dataset: { id: 301 } } })
+    await settle()
+
+    expect(mocks.confirm).toHaveBeenCalledWith({
+      message: '你有待付订单，请先结清',
+      confirmText: '去结清',
+      cancelText: '取消',
+    })
+    expect(mocks.showToast).toHaveBeenCalledWith('你有待付订单，请先结清')
+  })
+
+  it('⚠️「去结清」⇒ switchTab 订单 tab，且不在列表页留一条迟到的 toast', async () => {
+    // 两个弹窗都选「是」：开始使用 → 被 5005 拦下 → 去结清。
+    mocks.confirm.mockResolvedValue(true)
+    const { wx, page } = await mountList([
+      listBody([reservation({ id: 301 })]),
+      jsonResponse({ code: 5005, message: '存在未结清费用，请先结清', data: null }),
+      arrearsBody(2, 900),
+    ])
+    wx.switchTab.mockImplementation(() => {})
+
+    page.onStartUse?.({ currentTarget: { dataset: { id: 301 } } })
+    await settle()
+
+    expect(wx.switchTab.mock.calls.map((call) => (call[0] as { url: string }).url)).toEqual([
+      `/${ORDER_LIST_PATH}`,
+    ])
+    const intent = await import('../../miniprogram/utils/order-list-intent')
+    expect(intent.takeOrderListTab()).toBe('arrears')
+    // 已经跳去待付组了，就不必在本页再留一句已经说过的话。
+    expect(mocks.showToast).not.toHaveBeenCalledWith('你有 2 笔待付，请先结清')
   })
 })

@@ -44,6 +44,7 @@ import {
   NEARBY_COPY,
   ARREARS_COPY,
   SETTLE_COPY,
+  ARREARS_GATE_COPY,
 } from '../../miniprogram/startup/copy'
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -184,6 +185,10 @@ const USER_VISIBLE_COPY_LITERALS: readonly string[] = [
   // 详情底栏共用的两个词；漏加一次，两个页面里写字面量就会一路绿灯
   // （而这两个词恰好是协议判据的锚点，更不该长出第二个家）。
   ...flattenCopy(SETTLE_COPY),
+  // ⚠️ `ARREARS_GATE_COPY` —— `#85` 新增的导出。「你有 N 笔待付，请先结清」的
+  // 两个变体与「去结清」都是用户可见的字；漏加一次，三个接入点里写字面量就会一路绿灯
+  // （而这句话必须与「受限」那句一眼分开，抄错一个字就是两件事混成一件）。
+  ...flattenCopy(ARREARS_GATE_COPY),
   // ⚠️ `RESERVATION_STATUS_LABELS` / `RESERVATION_LIST_COPY` / `RESERVATION_CREATE_COPY`
   // —— `#70` 新增的导出。五个预约状态标签、两个二次确认、爽约 / 失效归因与
   // 创建页的分组标题 / 校验句全部是用户可见的字；漏加一次，预约两页里写字面量
@@ -679,5 +684,72 @@ describe('文案的「同一个值只有一个家」', () => {
     // 恰好一次 —— 就是 `CONFIRM_COPY` 自己的定义；第二处只允许写成对它的引用。
     const typed = source.match(/(cancel|Cancel):\s*'取消'/g) ?? []
     expect(typed, `「取消」被抄了 ${typed.length} 次`).toHaveLength(1)
+  })
+})
+
+describe('#85 有欠费拦新单 · 只有一个判定点，且取件永不被拦', () => {
+  it('⚠️ `5005` 只在 `utils/arrears-gate.ts` 出现 —— 三处接入点共用同一个判定', () => {
+    // `5005` 会在三处返回（新建订单 / 创建预约 / 开始使用预约）。若每个页面各写一遍
+    // `error.code === 5005`，三处就会各自漂移（改一处漏两处，而症状是「只有柜机页认得出
+    // 欠费」这种几乎测不出来的不一致）。⇒ 判据取「码字面量的出现文件数」：
+    // 恰好一个，就是那个唯一家。
+    //
+    // ⚠️ 判据读**剥注释后**的源码：本文件与各页的注释里讨论 `5005` 是必要的契约说明。
+    const home = rel(join(miniprogramDir, 'utils', 'arrears-gate.ts'))
+    const offenders = collect(miniprogramDir, ['.ts', '.wxml', '.js'])
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes('5005'))
+      .map(rel)
+
+    expect(
+      offenders,
+      `「5005」出现在这些文件里 —— 它只能有一处判定（${home}）：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([home])
+  })
+
+  it('⚠️ 取件链路（取件层 / 等待页 / 订单端点搬运层）里没有欠费闸门 —— 钱不挡物', () => {
+    // 「有欠费不挡取件，只挡新单」（#81 问题陈述 / ADR-0004 §6）。拿用户物品当抵押催收
+    // 的风险远大于那几十块钱，而 `5005` 也**不会**由 `/pickup` / `/settle` / 支付端点返回。
+    // ⇒ 这条守卫挡的是「顺手在取件链路上也接一下」——那种改动看起来一致，实际是在
+    // 把设计明确排除的耦合重新焊回去。
+    const chain = [
+      join(componentsDir, 'pickup-sheet', 'pickup-sheet.ts'),
+      join(pagesDir, 'waiting', 'waiting.ts'),
+      join(miniprogramDir, 'api', 'orders.ts'),
+    ]
+    const banned = ['5005', 'isArrearsBlocked', 'presentArrearsGate', 'arrears-gate']
+    const offenders: string[] = []
+    for (const file of chain) {
+      const code = stripComments(readFileSync(file, 'utf8'))
+      for (const token of banned) {
+        if (code.includes(token)) offenders.push(`${rel(file)} → ${token}`)
+      }
+    }
+
+    expect(
+      offenders,
+      `取件链路上出现了欠费拦截 —— 取件永不被 5005 拦，这条链路里不该有它的任何处理：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([])
+  })
+
+  it('⚠️ 三处页面不自己查待付汇总 —— 前端预查会让「能不能下单」出现两个真值', () => {
+    // ADR-0004 §6 的否决项之一：预查汇总再置灰，过期缓存会制造「明明没欠费却点不动」。
+    // ⇒ 页面不 import `getArrears`（汇总只在 `5005` 之后由 `utils/arrears-gate.ts` 取），
+    // 也就不存在任何「点击前按欠费置灰」的输入。
+    const surfaces = [
+      join(pagesDir, 'locker', 'locker.ts'),
+      join(pagesDir, 'reservation-create', 'reservation-create.ts'),
+      join(pagesDir, 'reservation-list', 'reservation-list.ts'),
+    ]
+    const offenders = surfaces
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes('getArrears'))
+      .map(rel)
+
+    expect(
+      offenders,
+      `以下页面自己查了待付汇总 —— 能否下单只由 5005 裁决，前端不预查：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([])
   })
 })

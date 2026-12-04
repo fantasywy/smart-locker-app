@@ -95,4 +95,8 @@
       bindtap="onSubmit"
     >{{ submitting ? submittingLabel : submitLabel }}</button>
   </block>
+
+  <!-- 反馈宿主：`5005` 的「去结清」弹窗走 `utils/feedback.ts` 的 `confirm()`；
+       缺了它 Vant 找不到 `#van-dialog`，弹窗会静默不出现。 -->
+  <van-dialog id="van-dialog" />
 </view>
