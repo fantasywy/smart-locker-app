@@ -62,6 +62,7 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     payAmount: null,
     estimatedAmount: null,
     pickupCode: null,
+    unpaid: null,
     ...overrides,
   }
 }
@@ -269,7 +270,7 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     expect(instance.data.actionLabel).toBe(ORDER_COPY.continueWaiting)
   })
 
-  it('⚠️ 已存入（未支付）：格口 · 存入时间、取件码、参考金额、主行动「取件开门」', async () => {
+  it('⚠️ 已存入（未支付）：格口 · 存入时间、取件码、参考金额、主行动「开门取件」', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-23T12:00:00+08:00'))
     const instance = await render(
@@ -335,7 +336,7 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     expect(instance.data.showAction).toBe(true)
   })
 
-  it('⚠️ 已超时（未取件）：格口 · 存入时间、取件码、参考金额、主行动「取件开门」', async () => {
+  it('⚠️ 已超时（未取件）：格口 · 存入时间、取件码、参考金额、主行动「开门取件」', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-23T12:00:00+08:00'))
     const instance = await render(

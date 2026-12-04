@@ -25,6 +25,7 @@ function order(overrides: Partial<OrderSummary> = {}): OrderSummary {
     payAmount: null,
     estimatedAmount: 1800,
     pickupCode: '385214',
+    unpaid: null,
     ...overrides,
   }
 }
@@ -46,6 +47,9 @@ describe('utils/order-card —— 卡片子集只裁一次', () => {
       endAt: null,
       payAmount: null,
       estimatedAmount: 1800,
+      // 未收要跟着进渲染模型：订单列表的卡点会把这张卡直接交给取件层，
+      // 而超时单的「本次应收」取的就是行上定格的 `unpaid`。
+      unpaid: null,
       pickupCode: '385214',
       siteName: '万达广场店',
       lockerNo: 'WD-01',

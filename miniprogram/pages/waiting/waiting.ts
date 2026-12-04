@@ -34,15 +34,16 @@
 //   • 取消只在「存入等待」（status=2 且 startAt=null、且方向为存入）出现；
 //     二次确认 → `13.10`；成功 toast + 切 cancelled；`3002` 用契约逐字弹窗。
 //     存入路径**没有重试** —— 失败不自动重发。
-//   • 取件停滞的「重新开门」二次确认后重发 `13.11`（幂等）；
-//     成功 toast「已重新发出开门指令」并重新等待，失败「没收到结果，请稍后重试」。
+//   • 取件停滞的「重新开门」二次确认后重发 `13.23` 取件端点（幂等，只重发开门指令、
+//     金额沿用已定格值）；成功 toast「已重新发出开门指令」并重新等待，失败「没收到结果，请稍后重试」。
+//     ⚠️ 它原来调的是 `13.11`（付了才开门）—— 留着会在用户重试时悄悄扣一笔钱。
 
-import { cancelOrder, getOrderDetail, payOrder } from '../../api/orders'
+import { cancelOrder, getOrderDetail, pickupOrder } from '../../api/orders'
 import type { OrderDetailOrder, OrderDetailResponse } from '../../types/orders'
 import { ORDER_LIST_PATH, PAGE_TITLES, WAITING_PAGE_COPY } from '../../startup/copy'
 import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatMoney } from '../../utils/money'
-import { resolveOrderStatus } from '../../utils/order-status'
+import { isTimeoutAwaitingPickup, resolveOrderStatus } from '../../utils/order-status'
 import { scanToLocker } from '../../utils/scan-locker'
 
 /** 轮询间隔 —— spec §4 逐字：每 3 秒一次。 */
@@ -170,6 +171,10 @@ interface WaitingRuntime {
   canCancel: boolean
   cancelling: boolean
   reopening: boolean
+  /** 最近一次 `13.9` 显示「已超时、还没取走」—— 取件死路的判据。 */
+  timeoutAwaitingPickup: boolean
+  /** 已经撞上取件死路：收掉「重新开门」，不再提供重试。 */
+  reopenBlocked: boolean
 }
 
 /** 页面实例 → 运行时。`WeakMap` 不缓存业务数据，只把时序状态挂在实例上。 */
@@ -195,6 +200,8 @@ function runtimeOf(page: WaitingPageInstance): WaitingRuntime {
       canCancel: false,
       cancelling: false,
       reopening: false,
+      timeoutAwaitingPickup: false,
+      reopenBlocked: false,
     }
     runtimes.set(page, runtime)
   }
@@ -241,8 +248,13 @@ function syncChrome(
     manualCheckLabel: checking ? WAITING_PAGE_COPY.checking : WAITING_PAGE_COPY.manualCheck,
     showCancel: cancelAllowed && runtime.canCancel,
     cancelDisabled: checking || runtime.cancelling,
-    showReopen: phase === 'stalled' && runtime.direction === 'pickup',
+    // 取件死路（未定价超时单）：说清「需人工处理」，并且**不再给重试**。
+    showReopen:
+      phase === 'stalled' && runtime.direction === 'pickup' && !runtime.reopenBlocked,
     reopenDisabled: runtime.reopening,
+    stalledHint: runtime.reopenBlocked
+      ? WAITING_PAGE_COPY.reopenManualRequired
+      : WAITING_PAGE_COPY.stalledHint,
     ...patch,
   })
 }
@@ -339,6 +351,7 @@ function renderDetail(
   // 终局分流也不再按状态码裸 switch —— 那正是「同一张单在列表与等待页分组不同」的来源。
   const statusKey = resolveOrderStatus(order.status, order.startAt, order.endAt).key
   runtime.canCancel = statusKey === 'waitingDrop' && runtime.direction === 'drop'
+  runtime.timeoutAwaitingPickup = isTimeoutAwaitingPickup(order)
 
   if (statusKey === 'cancelled') {
     enterTerminal(page, {
@@ -598,7 +611,7 @@ async function cancel(page: WaitingPageInstance): Promise<void> {
   })
 }
 
-/** 打开「重新开门？」二次确认，确认后重发幂等的 `13.11`。 */
+/** 打开「重新开门？」二次确认，确认后重发幂等的 `13.23`。 */
 async function reopen(page: WaitingPageInstance): Promise<void> {
   const runtime = runtimeOf(page)
   if (
@@ -623,13 +636,20 @@ async function reopen(page: WaitingPageInstance): Promise<void> {
   runtime.reopening = true
   syncChrome(page, 'stalled')
 
-  const result = await payOrder(orderId)
+  const result = await pickupOrder(orderId)
   runtime.reopening = false
   if (runtime.destroyed || runtime.terminal) return
 
   if (!result.ok) {
     if (result.error.code === ORDER_NOT_FOUND || result.error.code === ORDER_FORBIDDEN) {
       enterMissing(page)
+      return
+    }
+    // 已超时未取件的单：取件的 `3002` 是死路（应收未定价 / 物品已离柜），再点一次
+    // 必然再失败 —— 如实说「需人工处理」，并把「重新开门」收掉。
+    if (result.error.code === ORDER_STATE_CHANGED && runtime.timeoutAwaitingPickup) {
+      runtime.reopenBlocked = true
+      syncChrome(page, 'stalled')
       return
     }
     syncChrome(page, 'stalled')

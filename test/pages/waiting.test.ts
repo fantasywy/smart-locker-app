@@ -65,7 +65,7 @@ const waitingScss = (): string =>
 const ORDER_ID = 1001
 const DETAIL_URL = `${BASE_URL}/api/app/v1/orders/${ORDER_ID}`
 const CANCEL_URL = `${DETAIL_URL}/cancel`
-const PAY_URL = `${DETAIL_URL}/pay`
+const PICKUP_URL = `${DETAIL_URL}/pickup`
 
 /** 一份契约形状的 `13.9` 响应体 —— 默认是「存入等待」（status=2 / startAt=null）。 */
 function detailBody(orderOverrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -121,18 +121,15 @@ function businessError(code: number): Record<string, unknown> {
   return { code, message: 'boom', data: null }
 }
 
-/** `13.11` 的成功回执 —— 页面不应读取 `paid` / `openCommandIssued`。 */
-function paySuccessBody(): Record<string, unknown> {
+/** `13.23` 取件的成功响应 —— 恰好四个字段，页面不应读取 `openCommandIssued`。 */
+function pickupSuccessBody(): Record<string, unknown> {
   return {
     code: 0,
     message: 'ok',
     data: {
-      payNo: 'P20250401001',
-      payAmount: 1800,
-      channel: 1,
-      paidAt: '2025-04-01T10:35:00+08:00',
       orderStatus: 4,
-      paid: true,
+      receivable: 2400,
+      unpaid: 600,
       openCommandIssued: true,
     },
   }
@@ -707,12 +704,12 @@ describe('#63 等待页 · 存入取消', () => {
 })
 
 describe('#63 等待页 · 取件停滞重新开门', () => {
-  it('⚠️ 二次确认后重发 13.11；成功 toast 并回到等待（重新开窗）', async () => {
+  it('⚠️ 二次确认后重发 13.23 取件端点（不是 13.11）；成功 toast 并回到等待（重新开窗）', async () => {
     const { wx, page, timers } = await enter(
       { orderId: String(ORDER_ID), mode: 'pickup' },
       [
         ...Array.from({ length: 21 }, () => pickupWaitingBody()),
-        paySuccessBody(),
+        pickupSuccessBody(),
         pickupWaitingBody(),
       ],
     )
@@ -730,14 +727,53 @@ describe('#63 等待页 · 取件停滞重新开门', () => {
       cancelText: WAITING_PAGE_COPY.reopenCancel,
       confirmText: WAITING_PAGE_COPY.reopenAction,
     })
-    const payRequests = sentRequests(wx.request).filter((request) => request.url === PAY_URL)
-    expect(payRequests).toHaveLength(1)
-    expect(payRequests[0]?.method).toBe('POST')
+    const pickupRequests = sentRequests(wx.request).filter((request) => request.url === PICKUP_URL)
+    expect(pickupRequests).toHaveLength(1)
+    expect(pickupRequests[0]?.method).toBe('POST')
+    // 取件链路零支付端点：重开也走同一个取件端点。
+    expect(sentRequests(wx.request).filter((request) => request.url.endsWith('/pay'))).toEqual([])
     expect(mocks.showToast).toHaveBeenCalledWith(WAITING_PAGE_COPY.reopenSuccess)
     expect(viewOf(page).phase).toBe('waiting')
 
     await tickPolls(timers, 1)
     expect(detailRequests(wx)).toHaveLength(22)
+  })
+
+  it('⚠️ 重新开门收到 3002 且这单已超时未取件 → 「需人工处理，请联系客服」，不提供重试', async () => {
+    const { wx, page, timers } = await enter(
+      { orderId: String(ORDER_ID), mode: 'pickup' },
+      [...Array.from({ length: 21 }, () => pickupWaitingBody()), businessError(3002)],
+    )
+    await tickPolls(timers, 20)
+    expect(viewOf(page).phase).toBe('stalled')
+    expect(viewOf(page).showReopen).toBe(true)
+
+    ;(page.onReopen as () => void)()
+    await timers.settle()
+
+    // 未定价的超时单在服务端是死路：如实说，并且把「重新开门」收掉。
+    expect(viewOf(page).phase).toBe('stalled')
+    expect(viewOf(page).stalledHint).toBe(WAITING_PAGE_COPY.reopenManualRequired)
+    expect(viewOf(page).showReopen).toBe(false)
+    expect(mocks.showToast).not.toHaveBeenCalledWith(WAITING_PAGE_COPY.reopenFailed)
+    expect(sentRequests(wx.request).filter((request) => request.url === PICKUP_URL)).toHaveLength(1)
+  })
+
+  it('⚠️ 重新开门收到 3001（订单不存在）→ 直接进终局，不把它说成「没收到结果」', async () => {
+    const { wx, page, timers } = await enter(
+      { orderId: String(ORDER_ID), mode: 'pickup' },
+      [...Array.from({ length: 21 }, () => pickupWaitingBody()), businessError(3001)],
+    )
+    await tickPolls(timers, 20)
+    expect(viewOf(page).phase).toBe('stalled')
+
+    ;(page.onReopen as () => void)()
+    await timers.settle()
+
+    expect(viewOf(page).phase).toBe('missing')
+    expect(viewOf(page).terminalTitle).toBe(WAITING_PAGE_COPY.missingTitle)
+    expect(mocks.showToast).not.toHaveBeenCalledWith(WAITING_PAGE_COPY.reopenFailed)
+    expect(sentRequests(wx.request).filter((request) => request.url === PICKUP_URL)).toHaveLength(1)
   })
 
   it('⚠️ 重新开门失败 → toast「没收到结果，请稍后重试」，留在停滞', async () => {
@@ -754,7 +790,7 @@ describe('#63 等待页 · 取件停滞重新开门', () => {
     expect(mocks.showToast).toHaveBeenCalledWith(WAITING_PAGE_COPY.reopenFailed)
     expect(viewOf(page).phase).toBe('stalled')
     expect(viewOf(page).showReopen).toBe(true)
-    expect(sentRequests(wx.request).filter((request) => request.url === PAY_URL)).toHaveLength(1)
+    expect(sentRequests(wx.request).filter((request) => request.url === PICKUP_URL)).toHaveLength(1)
   })
 })
 
@@ -833,6 +869,10 @@ describe('#63 等待页 · 源码守卫', () => {
       expect(code, `waiting.ts 里出现了 ${api}`).not.toContain(api)
     }
     expect(code).not.toMatch(/\/\s*100\b/)
+  })
+
+  it('⚠️ 等待页零支付端点引用 —— 重新开门走取件端点，页面不再调 13.11', () => {
+    expect(waitingSource()).not.toContain('payOrder')
   })
 
   it('⚠️ 模板不出现分钟数 / 指令状态 / 进度条，且带反馈宿主', () => {

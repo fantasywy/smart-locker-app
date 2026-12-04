@@ -1,71 +1,73 @@
-// **支付取件确认层** —— 详情底栏与订单列表卡共享的底部弹层（#65 / spec #57 §5）。
+// **取件确认层** —— 详情底栏与订单列表卡共享的底部弹层（#65 / #82 / spec #81）。
 //
 // ## 它是什么，不是什么
 //
-// 它只做「确认取件」，**不是支付页**：金额的最终确认在服务端，弹层里没有充值、
-// 没有支付方式、没有订单号。宿主只负责打开它、以及成功后的去向；`13.11` 的调用
-// 与它内部的状态机都归本组件 —— 这样详情页（`redirectTo`）与列表页（`navigateTo`）
-// 用的是同一套支付取件逻辑，而不是各画一份。
+// 它只做「确认取件」，**不是支付页**：取件**不再经过任何资金动作**。本组件调
+// `13.23`（`POST /orders/{id}/pickup`）—— 服务端当场**定格本次应收**并下发开门指令，
+// 一分钱都不收；钱此后留在订单上成为「待付」，结清是另一条路（`13.24`）。
 //
-// ## 三种金额分支（spec §5 表，逐字）
+// ## 确认层为什么还在
 //
-//   • `status=2` 且 `payAmount=null`：参考金额 + 首次支付说明 + 取件开门；
-//   • `status=2` 且 `payAmount!=null`：实付 + 无需再次支付说明 + 取件开门（幂等重开）；
-//   • `status=4` 且 `endAt=null`：参考金额 + 已付（有值时）+ 超时补缴说明 + 补缴并开门。
+// 理由已经从「收钱前确认」换成「**别误触开柜**」：开门是物理不可逆动作，而且首次开门
+// 就定格费用。所以它仍然要求一次点击，只是那一下不再与支付绑定。
 //
-// `estimatedAmount=null` 时参考金额整行不渲染 —— **不写「暂不可用」**，点下去由
-// `6001` 兜底。顶行固定是 `站点名 · 柜机码 · 格口`，永远不是订单号。
+// ## 金额只有两种口径：这单**定价了没有**
 //
-// ## 状态机（spec §5）
+//   • **已定价** → 「本次应收」，取那一笔**已定格**的钱；
+//   • **未定价** → 「参考金额」，永远带「参考」二字（金额仍随用时增长，不作数）。
 //
-//     idle → paying → success / failed / reconciling
-//     reconciling → success / failed
+// 旧的三档分支（首次 / 补缴 / 重开）建立在 `13.11` 的语义上（谁付、付多少、要不要补差额），
+// 而取件不收钱，那三问全部消失了。
 //
-// 支付中：按钮「支付中…」、遮罩不可点、防连点只挡同一次请求在飞（不对「已付过」
-// 做任何本地判断，服务端幂等）。成功：必须由用户点「知道了」离开，**不自动跳转**。
+// ⚠️ **已定价的数从哪来**：`13.8` / `13.9` 的 `estimatedAmount` 对已超时的单仍按
+// `now()` 现算、会继续长，所以它**不能**当「本次应收」；那一单定格的钱在行上的
+// `unpaid`（支 A 口径，也正是取件后进「待付」的那一笔）。已付过款的正常单则由
+// `estimatedAmount` 回读定格值。口径判定与取值一起收在 `utils/order-pricing.ts` ——
+// 本组件只负责把它上屏，**从不自算金额**。
 //
-// ## 网络超时：先核对一次 `13.9`，不让用户重复付
+// ## 状态机
 //
-// `13.11` 网络失败时没有支付回执，直接让用户再点一次可能导致「付了两次」的错觉
-// （服务端幂等，但用户不知道）。⇒ 进 `reconciling`，只查一次 `13.9`：
-//   • 已支付且未取件 → 成功态，但**没有 `13.11` 响应，不得把 `13.9` 的 `payAmount`
-//     说成「本次支付」**，成功副行省略金额；
-//   • 已终局 → 关闭并刷新来源页；
-//   • 没有支付 → 「没有查询到支付结果，请重试」，停留，可重试。
+//     idle → opening → success / failed
+//
+// 成功态只说两件事：「请取走物品并关门」（现在该干什么）与「本次 ¥X 已计入待付」
+// （这一下换来了什么）。**不提开门** —— 系统能证明的只有「指令已下发」。
+//
+// ## 重试是安全的
+//
+// `13.23` 幂等（已定价不重定价，重复调用只重发开门指令）且不收钱，所以网络没回执时
+// 让用户再点一次最坏只是门再开一次。**不再去核对 `13.9`**：取件成功在那份读面里没有
+// 任何可回读的痕迹（`receivable` / `settled_at` 都不在），核对只能把不确定说成另一个不确定。
 //
 // ## 宿主边界
 //
 // 组件**不导航**：成功后只 `triggerEvent('success')`，由宿主决定 `redirectTo` /
-// `navigateTo`。`dismiss` 只表示用户用遮罩关掉了空闲态；`refresh` 表示来源页应刷新
+// `navigateTo`。`dismiss` 只表示用户用遮罩关掉了可关的状态；`refresh` 表示来源页应刷新
 // （`detail.missing=true` 时来源页应回列表，例如 `3001` / `8003`）。
 //
-// `paid` / `openCommandIssued` 在本文件零引用 —— 支付成功 ≠ 订单完成，判态只用
-// `status` / `startAt` / `endAt` / `payAmount` / `estimatedAmount`。
+// `paid` / `openCommandIssued` 在本文件零引用 —— 它们证明不了门开没开、也证明不了订单已结束。
 
-import { getOrderDetail, payOrder } from '../../api/orders'
+import { pickupOrder } from '../../api/orders'
 import { PICKUP_SHEET_COPY } from '../../startup/copy'
 import { showToast } from '../../utils/feedback'
 import { formatMoney } from '../../utils/money'
-import { canPickupOrder, isTerminalOrder } from '../../utils/order-status'
-import type { OrderDetailOrder, PickupOrder } from '../../types/orders'
+import { amountViewOf } from '../../utils/order-pricing'
+import { canPickupOrder, isTimeoutAwaitingPickup } from '../../utils/order-status'
+import type { PickupOrder, PickupOrderResponse } from '../../types/orders'
 
-/** `13.11` 失败：订单状态已变化 / 开门指令已回执（契约 §13.11）。 */
+/** `13.23` 失败：阶段不允许（未存入 / 已闭合）、存在保管记录、超时单应收未定价（契约 §13.23）。 */
 const ORDER_STATE_CHANGED = 3002
 
-/** `13.11` 失败：暂时无法计算费用（契约 §13.11）。 */
+/** `13.23` 失败：费率未配置，本次需定价时（契约 §13.23）。 */
 const FEES_UNAVAILABLE = 6001
 
-/** `13.11` 失败：订单不存在（契约 §13.9 / §13.11）。 */
+/** `13.23` 失败：订单不存在（契约 §13.9 / §13.23）。 */
 const ORDER_NOT_FOUND = 3001
 
-/** `13.11` 失败：非本人订单（契约 §13.9 / §13.11）。 */
+/** `13.23` 失败：非本人订单（契约 §13.9 / §13.23）。 */
 const ORDER_FORBIDDEN = 8003
 
-/** 取件层状态机 —— 与 spec §5 的五个节点一一对应。 */
-type PickupPhase = 'idle' | 'paying' | 'success' | 'failed' | 'reconciling'
-
-/** 支付前的三种金额分支 —— 成功文案与金额展示都由它决定。 */
-type PickupBranch = 'first' | 'reopen' | 'topup'
+/** 取件层状态机 —— 四个节点：空闲 / 请求在飞 / 成功 / 失败。 */
+type PickupPhase = 'idle' | 'opening' | 'success' | 'failed'
 
 interface PickupSheetData {
   /** `order` 有值即打开；宿主清空 `order` 即关闭。 */
@@ -75,37 +77,30 @@ interface PickupSheetData {
   /** 顶行：站点名 · 柜机码 · 格口（无订单号）。 */
   locationLine: string
 
-  /** 金额块。 */
-  showEstimated: boolean
-  estimatedLabel: string
-  estimatedAmount: string
-  showPaid: boolean
-  paidLabel: string
-  paidAmount: string
+  /** 金额块 —— 标签按「定价了没有」二选一，值是服务端下发的那一个数。 */
+  showAmount: boolean
+  amountLabel: string
+  amountValue: string
   note: string
 
-  /** 主按钮。 */
+  /** 主按钮 —— `showAction === false` 时整个不渲染（死路不给重试）。 */
   actionLabel: string
   actionDisabled: boolean
+  showAction: boolean
 
-  /** 失败态：停留并允许重试。 */
+  /** 失败态。 */
   showFailure: boolean
   failureMessage: string
 
   /** 成功态：必须由用户点「知道了」离开。 */
   showSuccess: boolean
   successTitle: string
-  showSuccessAmount: boolean
-  successAmountLabel: string
-  successAmount: string
+  showSuccessNote: boolean
+  successNote: string
   successHint: string
   knowLabel: string
 
-  /** 核对中：只展示「正在核对支付结果…」，不提供按钮。 */
-  showReconciling: boolean
-  reconcilingLabel: string
-
-  /** Vant popup 的 `close-on-click-overlay` —— 支付中 / 成功 / 核对中不可关。 */
+  /** Vant popup 的 `close-on-click-overlay` —— 请求在飞 / 成功态不可关。 */
   overlayClosable: boolean
 }
 
@@ -142,12 +137,12 @@ function isPickupEligible(order: PickupOrder): boolean {
   return canPickupOrder(order)
 }
 
-/** 支付前的金额分支 —— 只看 `status` / `endAt` / `payAmount`，不猜服务端金额。 */
-function branchOf(order: PickupOrder): PickupBranch {
-  if (order.status === 4 && order.endAt === null) return 'topup'
-  if (order.status === 2 && order.payAmount === null) return 'first'
-  return 'reopen'
-}
+// 金额口径（「这单定价了没有」+ 该显示哪一个数）与「已超时未取件」的死路判据
+// 都收在 `utils/` 里 —— 等待页要问同一件事，金额收口（#86）也要复用同一份实现。
+//
+// ⚠️ `13.23` 对已超时未取件的单只有两种 `3002`：应收未定价（超时置位时费率未配置）
+// 与存在保管记录（物品已离柜）。两者都没有自助出口，重试必然再失败，所以死路态
+// 既不给「状态已变化」那句（它暗示刷新一下就能继续），也不给重试按钮。
 
 /** 顶行三段之间的分隔符 —— 标点不是文案，且详情页的格口行已使用同一形态。 */
 const LOCATION_SEPARATOR = ' · '
@@ -166,103 +161,95 @@ function isPickupOrder(value: unknown): value is PickupOrder {
 
 /** 把 `order` 属性落成空闲态渲染模型；同时清掉上一次弹层的成功 / 失败残留。 */
 function idleViewOf(order: PickupOrder): Partial<PickupSheetData> {
-  const branch = branchOf(order)
-  const showEstimated = branch !== 'reopen' && order.estimatedAmount !== null
-  const showPaid = order.payAmount !== null
-  const note =
-    branch === 'first'
-      ? PICKUP_SHEET_COPY.firstNote
-      : branch === 'reopen'
-        ? PICKUP_SHEET_COPY.reopenNote
-        : PICKUP_SHEET_COPY.topUpNote
+  const amount = amountViewOf(order)
 
   return {
     visible: true,
     phase: 'idle',
     locationLine: locationLineOf(order),
-    showEstimated,
-    estimatedLabel: PICKUP_SHEET_COPY.referenceLabel,
-    estimatedAmount:
-      order.estimatedAmount === null ? '' : formatMoney(order.estimatedAmount),
-    showPaid,
-    paidLabel: branch === 'reopen' ? PICKUP_SHEET_COPY.actualPaidLabel : PICKUP_SHEET_COPY.paidLabel,
-    paidAmount: order.payAmount === null ? '' : formatMoney(order.payAmount),
-    note,
-    actionLabel:
-      branch === 'topup' ? PICKUP_SHEET_COPY.topUpAction : PICKUP_SHEET_COPY.pickupAction,
+    showAmount: amount.amount !== null,
+    amountLabel: amount.priced
+      ? PICKUP_SHEET_COPY.receivableLabel
+      : PICKUP_SHEET_COPY.referenceLabel,
+    amountValue: amount.amount === null ? '' : formatMoney(amount.amount),
+    note: PICKUP_SHEET_COPY.confirmNote,
+    actionLabel: PICKUP_SHEET_COPY.pickupAction,
     actionDisabled: false,
+    showAction: true,
     showFailure: false,
     failureMessage: '',
     showSuccess: false,
     successTitle: '',
-    showSuccessAmount: false,
-    successAmountLabel: '',
-    successAmount: '',
+    showSuccessNote: false,
+    successNote: '',
     successHint: '',
     knowLabel: PICKUP_SHEET_COPY.know,
-    showReconciling: false,
-    reconcilingLabel: PICKUP_SHEET_COPY.reconciling,
     overlayClosable: true,
   }
+}
+
+/** `13.23` 的未收（分）→ 成功态副行；`null` / `0` 时那行整个不渲染。 */
+function unpaidNoteOf(unpaid: number | null): string {
+  if (unpaid === null || unpaid <= 0) return ''
+  return PICKUP_SHEET_COPY.successUnpaidNote.replace('{amount}', () => formatMoney(unpaid))
 }
 
 /**
  * 成功态渲染模型。
  *
- * @param amount `13.11` 响应的 `payAmount`；只在**支付前 `payAmount == null`** 时
- *               才允许显示为「本次支付」。网络核对路径传 `null` —— 没有回执，
- *               就不能把 `13.9` 的累计实收说成本次支付。
+ * @param data `13.23` 的响应 —— **四个字段**，没有支付回执。
+ *             副行用 `unpaid`（这次进待付的钱），不用 `receivable`：已付过的单两者不同。
  */
 function successViewOf(
   order: PickupOrder,
-  branch: PickupBranch,
-  amount: number | null,
+  data: PickupOrderResponse,
 ): Partial<PickupSheetData> {
-  const showAmount = branch === 'first' && amount !== null
+  const successNote = unpaidNoteOf(data.unpaid)
   return {
     visible: true,
     phase: 'success',
     locationLine: locationLineOf(order),
     showSuccess: true,
-    successTitle:
-      branch === 'reopen'
-        ? PICKUP_SHEET_COPY.reopenSuccessTitle
-        : PICKUP_SHEET_COPY.successTitle,
-    showSuccessAmount: showAmount,
-    successAmountLabel: showAmount ? PICKUP_SHEET_COPY.successAmountLabel : '',
-    successAmount: showAmount ? formatMoney(amount) : '',
+    successTitle: PICKUP_SHEET_COPY.successTitle,
+    showSuccessNote: successNote !== '',
+    successNote,
     successHint: PICKUP_SHEET_COPY.successHint,
     knowLabel: PICKUP_SHEET_COPY.know,
-    showReconciling: false,
     showFailure: false,
     failureMessage: '',
-    overlayClosable: false,
+    showAction: false,
     actionDisabled: true,
+    overlayClosable: false,
   }
 }
 
 /** 失败态渲染模型 —— 停留、保留金额块、允许用原主按钮重试。 */
 function failedViewOf(order: PickupOrder, message: string): Partial<PickupSheetData> {
-  const idle = idleViewOf(order)
   return {
-    ...idle,
+    ...idleViewOf(order),
     phase: 'failed',
     showFailure: true,
     failureMessage: message,
     actionDisabled: false,
+    showAction: true,
     overlayClosable: true,
   }
 }
 
-/** 核对中渲染模型 —— 支付回执缺席时唯一能说的一句话。 */
-function reconcilingViewOf(order: PickupOrder): Partial<PickupSheetData> {
-  const idle = idleViewOf(order)
+/**
+ * 死路渲染模型 —— 说清「需人工处理」，**不给重试**（主按钮整个不渲染）。
+ *
+ * ⚠️ 遮罩仍然可关：用户必须有一个出口，只是那个出口不是「再点一次」。
+ */
+function blockedViewOf(order: PickupOrder): Partial<PickupSheetData> {
   return {
-    ...idle,
-    phase: 'reconciling',
-    showReconciling: true,
+    ...idleViewOf(order),
+    phase: 'failed',
+    showFailure: true,
+    failureMessage: PICKUP_SHEET_COPY.manualRequired,
+    showAction: false,
     actionDisabled: true,
-    overlayClosable: false,
+    overlayClosable: true,
   }
 }
 
@@ -272,71 +259,24 @@ function closeAndRefresh(instance: PickupSheetInstance, missing: boolean): void 
   instance.triggerEvent('refresh', { missing })
 }
 
-/**
- * `13.9` 显示订单已终局 —— 支付结果已无关紧要，关掉弹层让来源页刷新。
- *
- * ⚠️ 判据是 `utils/order-status.ts` 的 `isTerminalOrder()`（**不是**列表分组的
- * `isEndedOrder`）—— 后者把「`status=4` 且 `endAt` 为空」还当进行中，而这里只要
- * `endAt` 落了值就说明门已关好、单已结束。两者不是同一条谓词，见那里的说明。
- */
-function isTerminal(order: OrderDetailOrder): boolean {
-  return isTerminalOrder(order)
-}
-
-/** `13.9` 显示「已支付且未取件」—— 网络核对成功态的唯一判据。 */
-function isPaidNotPicked(order: OrderDetailOrder): boolean {
-  return (
-    order.payAmount !== null &&
-    order.endAt === null &&
-    order.startAt !== null &&
-    (order.status === 2 || order.status === 4)
-  )
-}
-
-/**
- * 网络不确定时的核对 —— `13.11` 的回执没拿到，先查一次 `13.9`。
- *
- * ⚠️ 只查一次，不自动重发支付：重发由用户在失败态点主按钮触发。
- */
-async function reconcile(
-  instance: PickupSheetInstance,
-  order: PickupOrder,
-  branch: PickupBranch,
-): Promise<void> {
-  instance.setData(reconcilingViewOf(order))
-
-  const result = await getOrderDetail(order.id)
-  if (!result.ok) {
-    instance.setData(failedViewOf(order, PICKUP_SHEET_COPY.noPayment))
-    return
-  }
-
-  const current = result.data.order
-  if (isTerminal(current)) {
-    closeAndRefresh(instance, false)
-    return
-  }
-  if (isPaidNotPicked(current)) {
-    // ⚠️ 这里**没有** `13.11` 响应 → 传 `null`，成功副行省略金额。
-    instance.setData(successViewOf(order, branch, null))
-    return
-  }
-  instance.setData(failedViewOf(order, PICKUP_SHEET_COPY.noPayment))
-}
-
-/** 支付失败归因 —— 五类分支各自决定「关不关、刷新不刷新」。 */
+/** 取件失败归因 —— 每类各自决定「关不关、刷新不刷新、给不给重试」。 */
 function applyFailure(
   instance: PickupSheetInstance,
   order: PickupOrder,
-  branch: PickupBranch,
   error: { kind: string; code: number | null; message: string | null },
-): Promise<void> | void {
-  // 网络超时 / 无 code（请求层统一归 `network`）：先核对，不直接让用户再付。
+): void {
+  // 没收到结果：幂等且不收款 ⇒ 让用户再点一次（不去查 13.9，那里没有取件的痕迹）。
   if (error.kind === 'network') {
-    return reconcile(instance, order, branch)
+    instance.setData(failedViewOf(order, PICKUP_SHEET_COPY.noResult))
+    return
   }
 
   if (error.code === ORDER_STATE_CHANGED) {
+    // 已超时未取件的单：3002 是死路（应收未定价 / 物品已离柜），如实说、不提供重试。
+    if (isTimeoutAwaitingPickup(order)) {
+      instance.setData(blockedViewOf(order))
+      return
+    }
     showToast(PICKUP_SHEET_COPY.stateChanged)
     closeAndRefresh(instance, false)
     return
@@ -360,42 +300,35 @@ function applyFailure(
 }
 
 /**
- * 提交支付取件。
+ * 提交取件。
  *
- * ⚠️ 防连点只保护**同一次请求在飞**：`paying` / `reconciling` / `success` 三个态
- * 一律拒绝再次进入。失败态允许重试（`failed → paying`）。
+ * ⚠️ 防连点只保护**同一次请求在飞**：`opening` / `success` 两个态一律拒绝再次进入。
+ * 失败态允许重试（`failed → opening`）—— `13.23` 幂等，重试不会重复计费。
  */
 async function submit(instance: PickupSheetInstance): Promise<void> {
   const runtime = runtimeOf(instance)
   const order = runtime.order
   if (order === null) return
-  if (
-    instance.data.phase === 'paying' ||
-    instance.data.phase === 'reconciling' ||
-    instance.data.phase === 'success'
-  ) {
+  if (instance.data.phase === 'opening' || instance.data.phase === 'success') {
     return
   }
 
-  const branch = branchOf(order)
   instance.setData({
-    phase: 'paying',
-    actionLabel: PICKUP_SHEET_COPY.paying,
+    phase: 'opening',
+    actionLabel: PICKUP_SHEET_COPY.opening,
     actionDisabled: true,
     showFailure: false,
     failureMessage: '',
     overlayClosable: false,
   })
 
-  const result = await payOrder(order.id)
+  const result = await pickupOrder(order.id)
   if (!result.ok) {
-    await applyFailure(instance, order, branch, result.error)
+    applyFailure(instance, order, result.error)
     return
   }
 
-  // ⚠️ `13.11` 的 `payAmount` 只在支付前 `payAmount == null` 时才能叫「本次支付」；
-  // 幂等重试返回首笔金额、补缴返回差额，都不能冒充本次。
-  instance.setData(successViewOf(order, branch, result.data.payAmount))
+  instance.setData(successViewOf(order, result.data))
 }
 
 Component({
@@ -415,26 +348,21 @@ Component({
     visible: false,
     phase: 'idle',
     locationLine: '',
-    showEstimated: false,
-    estimatedLabel: '',
-    estimatedAmount: '',
-    showPaid: false,
-    paidLabel: '',
-    paidAmount: '',
+    showAmount: false,
+    amountLabel: '',
+    amountValue: '',
     note: '',
     actionLabel: '',
     actionDisabled: false,
+    showAction: false,
     showFailure: false,
     failureMessage: '',
     showSuccess: false,
     successTitle: '',
-    showSuccessAmount: false,
-    successAmountLabel: '',
-    successAmount: '',
+    showSuccessNote: false,
+    successNote: '',
     successHint: '',
     knowLabel: '',
-    showReconciling: false,
-    reconcilingLabel: '',
     overlayClosable: false,
   } as PickupSheetData,
 
@@ -467,7 +395,7 @@ Component({
   },
 
   methods: {
-    /** 主按钮 —— 空闲 / 失败态都从这里进支付（失败态即「重试」）。 */
+    /** 主按钮 —— 空闲 / 失败态都从这里提交取件（失败态即「重试」）。 */
     onSubmit(): void {
       void submit(this as unknown as PickupSheetInstance)
     },
@@ -481,7 +409,7 @@ Component({
       instance.triggerEvent('success', { orderId: order?.id ?? null })
     },
 
-    /** 遮罩点击 —— 只允许空闲 / 失败态关闭；支付中 / 成功 / 核对中不可关。 */
+    /** 遮罩点击 —— 只允许空闲 / 失败态关闭；请求在飞 / 成功态不可关。 */
     onDismiss(): void {
       const instance = this as unknown as PickupSheetInstance
       if (!instance.data.overlayClosable) return

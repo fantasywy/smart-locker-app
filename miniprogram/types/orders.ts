@@ -182,6 +182,14 @@ export interface OrderDetailOrder {
   endAt: string | null
   /** 当前时长预估（分）；等待页**不渲染**（非终局不出现金额）。 */
   estimatedAmount: number | null
+  /**
+   * 未收（分）—— **未闭合超时单**（`4` 且 `endAt` 为空）上它就是**定格应收**
+   * （支 A 口径 `max(0, 定格应收 − 净实收 − 已核销)`），也是取件后要进「待付」的那一笔。
+   *
+   * ⚠️ 它**不是**实付（那是 `payAmount`），也不等于「欠费」（欠费是已交付那一支，支 C）。
+   * 已交付且已结清的订单为 `null`；`null` 一律按「不可计算」处理，未知 ≠ 零。
+   */
+  unpaid: number | null
   /** 6 位取件码 —— 只在已存入未取件时返回。 */
   pickupCode: string | null
 }
@@ -205,11 +213,12 @@ export interface OrderDetailLocker {
  *   • 组件不该知道「详情页有 locker 块、列表页没有」—— 那是宿主的装配差异。
  *
  * ⇒ 宿主负责把 `13.9` 的 `order` + `locker` 拼成本形状（`13.8` 的行直接满足）。
- * 这里**没有新增契约字段**：九个字段全部来自 `13.8` / `13.9` 的既有响应。
+ * 这里**没有新增契约字段**：十个字段全部来自 `13.8` / `13.9` 的既有响应。
  *
  * ⚠️ **不含 `orderNo`**：取件层顶行只到格口，订单号全程不上屏（spec §14.5）。
  * ⚠️ **不含 `paid` / `openCommandIssued`**：组件判态只用
- * `status` / `startAt` / `endAt` / `payAmount` / `estimatedAmount`。
+ * `status` / `startAt` / `endAt` / `payAmount` / `estimatedAmount` / `unpaid`
+ * （口径判定收在 `utils/order-pricing.ts`）。
  */
 export interface PickupOrder {
   id: number
@@ -218,8 +227,16 @@ export interface PickupOrder {
   endAt: string | null
   /** 累计实收（分）；未支付为 `null`。 */
   payAmount: number | null
-  /** 当前时长预估（分）；缺少时取件层整行不渲染。 */
+  /** 当前时长预估（分）；缺少时金额位整行不渲染。**已超时的单它还在涨**。 */
   estimatedAmount: number | null
+  /**
+   * 未收（分）—— **未闭合超时单上就是定格应收**，取件确认层拿它当「本次应收」。
+   *
+   * ⚠️ 为什么取件层非要它不可：`estimatedAmount` 对已超时的单按 `now()` 现算，
+   * 而那一单的应收早已定格 —— 拿预估当「本次应收」就是 ADR-0004 背景 §6 说的
+   * 「同一屏先后两个数」。口径判定收在 `utils/order-pricing.ts`。
+   */
+  unpaid: number | null
   siteName: string
   lockerNo: string
   /** 具体格口号 —— 只作行内定位辅助，不给它中文名（spec §14.6）。 */
@@ -293,6 +310,35 @@ export interface PayOrderResponse {
 }
 
 /**
+ * `13.23` 取件（取件后付）响应 `data` —— **恰好四个字段**，一个支付回执字段都没有。
+ *
+ * 契约：API设计文档.md §13.23 `POST /api/app/v1/orders/:id/pickup`
+ *
+ * ```json
+ * { "orderStatus": 2, "receivable": 1800, "unpaid": 1800, "openCommandIssued": true }
+ * ```
+ *
+ * ⚠️ **不要按支付回执解析它**：本端点**一分钱都不收**，所以没有 `payNo` / `payAmount` /
+ * `paid` —— 把它们塞进这里的后果是界面以为刚刚发生了一次资金动作。
+ *
+ * ⚠️ `orderStatus` 是**当前**状态，仍可能是 `2`(IN_PROGRESS) / `4`(TIMEOUT)：
+ * 取件成功 ≠ 订单完成，交付由取走后关门那一下（14.4 规则 2）落定。
+ *
+ * ⚠️ `openCommandIssued` 恒 `true` —— 与 `13.11` / `13.22` 同名同义，属**回执字段**：
+ * 页面 / 组件零引用（它们证明不了门开没开）。
+ */
+export interface PickupOrderResponse {
+  /** 取件后的**当前**订单状态（`2` / `4`）—— 本端点不改状态。 */
+  orderStatus: OrderStatus
+  /** 本次应收（分）＝ 服务端定格的那一笔；已定价单回原值，本次定价单为现算值。 */
+  receivable: number | null
+  /** 当前未收（分）＝ `max(0, 应收 − 毛实收 − 核销额)`；取件不收款，正常单等于应收。 */
+  unpaid: number | null
+  /** 是否已下发开门指令 —— **恒 `true`**，页面零引用。 */
+  openCommandIssued: boolean
+}
+
+/**
  * `13.8` 我的订单列表的**一行**。
  *
  * 契约：API设计文档.md §13.8 (:1151-1178)
@@ -328,6 +374,13 @@ export interface OrderSummary {
   payAmount: number | null
   /** 未结算订单的当前时长预估（分）；已结算为 `null`。 */
   estimatedAmount: number | null
+  /**
+   * 未收（分）—— 未闭合超时单上是**定格应收**；已交付欠费单上是欠费额；
+   * 其余（含已结清的历史单）为 `null`。
+   *
+   * ⚠️ 页面**只用它做金额与待付判定**，不得拿它推门开没开 / 订单结没结束。
+   */
+  unpaid: number | null
   /** 6 位取件码 —— 只在已存入未取件时返回。 */
   pickupCode: string | null
 }
@@ -358,6 +411,7 @@ export type OrderCardOrder = Pick<
   | 'endAt'
   | 'payAmount'
   | 'estimatedAmount'
+  | 'unpaid'
   | 'pickupCode'
   | 'siteName'
   | 'lockerNo'

@@ -23,6 +23,8 @@ export function cardOrderOf(order: OrderSummary): OrderCardOrder {
     endAt: order.endAt,
     payAmount: order.payAmount,
     estimatedAmount: order.estimatedAmount,
+    // 未闭合超时单上它就是定格应收 —— 取件确认层靠它显示「本次应收」。
+    unpaid: order.unpaid,
     pickupCode: order.pickupCode,
     siteName: order.siteName,
     lockerNo: order.lockerNo,
