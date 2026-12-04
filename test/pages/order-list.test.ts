@@ -165,15 +165,14 @@ function arrearsRow(id: number, overrides: Partial<OrderSummary> = {}): OrderSum
 }
 
 /**
- * 「没有欠费」的两条响应 —— #83 的第三条流：`13.25` 汇总 + 待付查询的第 1 页。
+ * 「没有欠费」的唯一一条响应 —— `13.25` 汇总回 `0 / 0`。
  *
- * ⚠️ 待付组**有自己的查询**（ADR-0004 §4）：历史流按 10 条分页、列表端点没有筛选参数，
- * 所以它是一条独立的、可继续往后翻页的循环，不复用历史组的游标。
- * 老用例只关心原有两条流，`arrange()` 默认把这两条空响应接在首查之后 ——
+ * ⚠️ 它**只有一条**：`orderCount === 0` 时待付查询一条都不发（A2）。此前这里
+ * 还多排一条空的列表页，那正是「不欠钱也全量扫历史」的旧行为的影子。
  * 要欠费数据的用例按「汇总 → 待付页 1 → 待付页 2 …」的顺序自己交代。
  */
 function noArrears(): ArrangedResponse[] {
-  return [arrearsBody(0, 0), listBody([], 0)]
+  return [arrearsBody(0, 0)]
 }
 
 type ArrangedResponse = Record<string, unknown> | { errMsg: string }
@@ -375,15 +374,36 @@ describe('#66 订单列表 · 两条流分页（零后端改动）', () => {
     const { wx } = await enter([listBody([], 0), listBody([], 0), listBody([], 0)])
 
     // 前三条是 #66 的既有序列（进行中两条 + 历史第 1 页），一条都不许变。
-    // 之后是 #83 的待付流：先是 `13.25` 汇总，再是**它自己的**分页循环（从第 1 页起）。
-    // ⚠️ 待付查询不带 `status` ⇒ 与历史流是同一种 URL 形状，所以第 1 页会出现两次。
+    // 之后是 `13.25` 汇总 —— 而**无欠费（`0/0`）时不发待付查询**（A2）：
+    // 那一步是逐页串行扫描，不欠钱的用户不该在每次 onShow / 下拉时全量扫历史。
     expect(urlsOf(sentRequests(wx.request))).toEqual([
       ACTIVE_2,
       ACTIVE_4,
       HISTORY_PAGE(1),
       ARREARS_URL,
-      HISTORY_PAGE(1),
     ])
+  })
+
+  it('⚠️ 汇总说 `0/0` ⇒ 一条待付查询都不发；说 `N > 0` 才翻页（查询不带 status）', async () => {
+    const noArrearsPage = await enter([listBody([], 0), listBody([], 0), listBody([], 0)])
+    expect(urlsOf(sentRequests(noArrearsPage.wx.request))).not.toContain(HISTORY_PAGE(2))
+    expect(
+      urlsOf(sentRequests(noArrearsPage.wx.request)).filter((url) => url === HISTORY_PAGE(1)),
+    ).toHaveLength(1)
+
+    const owed = arrearsRow(60)
+    const withArrears = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody([], 0),
+      arrearsBody(1, 3600),
+      listBody([owed], 1),
+    ])
+    // 待付查询不带 `status` ⇒ 与历史流是同一种 URL 形状，所以第 1 页会出现两次。
+    expect(
+      urlsOf(sentRequests(withArrears.wx.request)).filter((url) => url === HISTORY_PAGE(1)),
+    ).toHaveLength(2)
+    expect(idsOf(withArrears.page, 'arrearsOrders')).toEqual([60])
   })
 
   it('⚠️ 任一进行中流 total > 20 时出现「还有更多进行中订单」，点击翻该状态的下一页', async () => {
@@ -677,7 +697,7 @@ describe('#83 订单列表 · 待付组（三分组）', () => {
 
   it('⚠️ 汇总端点失败时列表照常：进行中与已结束仍在，只是没有汇总条', async () => {
     const owed = arrearsRow(60)
-    const { page } = await enter([
+    const { wx, page } = await enter([
       listBody([order({ id: 1, status: 2, startAt: null })], 1),
       listBody([], 0),
       listBody([owed], 1),
@@ -690,6 +710,11 @@ describe('#83 订单列表 · 待付组（三分组）', () => {
     expect(idsOf(page, 'arrearsOrders')).toEqual([60])
     expect(page.data.showArrearsGroup).toBe(true)
     expect(page.data.showArrearsSummary).toBe(false)
+    // ⚠️ 汇总挂了 ⇒ **退回按页扫描**：拿不到 N 不等于没有欠费，
+    // 不能因为汇总失败就让待付组隐身。历史第 1 页 + 待付扫描第 1 页共两次。
+    expect(
+      urlsOf(sentRequests(wx.request)).filter((url) => url === HISTORY_PAGE(1)),
+    ).toHaveLength(2)
   })
 
   it('⚠️ 跨页「去待付组」：意图在 onShow 被消费，读后即清，并滚到待付组', async () => {

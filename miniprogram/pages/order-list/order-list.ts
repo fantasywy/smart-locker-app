@@ -11,11 +11,13 @@
 //    触底加载同样连续跳过，直到凑够 10 条或服务端已无更多。
 //    ⚠️ 上面这条是**历史流**；待付组有自己的第三条流，见下。
 //
-// 3. **待付**（#83）：`GET /arrears` 汇总（`{orderCount, totalUnpaid}`）**加上**
-//    一条**它自己的**分页循环 `GET /orders?pageSize=10&page=N`（不带 `status`）——
+// 3. **待付**（#83）：**先**取 `GET /arrears` 汇总（`{orderCount, totalUnpaid}`）；
+//    `orderCount === 0`（契约的「无欠费」是 `0 / 0`）⇒ 那条分页循环**一条都不发**。
+//    有欠费才跑**它自己的**分页循环 `GET /orders?pageSize=10&page=N`（不带 `status`）——
 //    逐页筛「已交付 ∧ 未收 > 0」的行，一页凑不满就继续翻，直到凑满一页或 `total` 耗尽。
 //    ⚠️ 它**不复用历史组的游标**：列表端点没有 `unpaid` 之类筛选参数（ADR-0004 §4），
 //    靠过滤已经加载的两组数据筛不出第 3 页之后的欠费单。
+//    ⚠️ **汇总失败时退回无条件扫描**：拿不到 N 不等于没有欠费。
 //
 // ## 待付是**派生视图**，不是生命周期阶段
 //
@@ -485,8 +487,19 @@ async function refreshAll(page: OrderListPageInstance, source: LoadSource): Prom
     return
   }
 
-  // 汇总与待付查询并行（互不依赖）—— 顺序固定：先汇总，再待付查询的第 1 页。
-  const [summary, arrears] = await Promise.all([getArrears(), fetchArrearsBatch(1, ARREARS_FILL)])
+  // **先取汇总**（`13.25`）—— 它回答「有没有欠费」这个**前置问题**，而不是与
+  // 待付查询并行的另一条事实：无欠费时契约逐字回 `0 / 0`，此时那条逐页串行的
+  // 待付扫描一条请求都不该发（不欠钱的用户不该在每次 onShow / 下拉时全量扫历史：
+  // 200 单 ≈ 20 条串行请求）。
+  //
+  // ⚠️ 汇总失败 **≠** 没有欠费：失败时退回按页扫描（拿不到 N 只是少一个数字，
+  // 不能让待付组因为汇总挂了而隐身）。
+  const summary = await getArrears()
+  const hasArrears = !summary.ok || summary.data.orderCount > 0
+  const arrears = hasArrears
+    ? await fetchArrearsBatch(1, ARREARS_FILL)
+    : // `page: 0` = 一页都没翻过（不是「翻到第 0 页」）——`0 * pageSize >= 0` 自然没有下一页。
+      { ok: true as const, items: [], total: 0, page: 0 }
   runtime.inFlight = false
 
   runtime.active2 = active2
