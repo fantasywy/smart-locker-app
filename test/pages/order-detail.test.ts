@@ -852,6 +852,31 @@ describe('#86 订单详情 · 金额四口径（参考金额 / 本次应收 / �
     expect(JSON.stringify(viewOf(page))).not.toContain('参考')
   })
 
+  it('⚠️ 应收未定价的超时单：金额位整块不画（AC1 的未定价分支不覆盖它，A5）', async () => {
+    // #86 AC1 字面是「未定价的单显示『参考金额』」，但它指的是**还在随用时增长、
+    // 终会定格**的那些单。应收未定价的超时单不在其中：它的应收永远定不下来
+    // （出口是管理端人工闭合），把还在涨的 `estimatedAmount` 标成「参考金额」
+    // 等于给它一个永远不会成立的账单 —— 那是第二种假话。
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        // 服务端仍在按 now() 现算 —— 未知 ≠ 零。
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+    ])
+    const view = viewOf(page)
+
+    expect(view.showReference).toBe(false)
+    expect(view.showReceivable).toBe(false)
+    expect(view.showUnpaid).toBe(false)
+    expect(view.showPaid).toBe(false)
+    expect(JSON.stringify(view)).not.toContain('参考')
+    expect(JSON.stringify(view)).not.toContain('¥99.00')
+  })
+
   it('⚠️ 实收为 0 时不画「实付 ¥0.00」—— 明细照常，总额那一行不渲染', async () => {
     const { page } = await enter({ id: String(ORDER_ID) }, [
       paidBody({ payAmount: 0 }),
@@ -1113,6 +1138,89 @@ describe('#64 订单详情 · 主行动', () => {
     ;(page.onPrimaryAction as () => void)()
     // 超时单的「本次应收」要的是 13.9 行上定格的未收（1300），不是还在涨的参考值。
     expect(viewOf(page).pickupOrder).toMatchObject({ status: 4, payAmount: 500, unpaid: 1300 })
+  })
+
+  it('⚠️ 三个出口的 kind 与 label 同源（一张表派生，B5）', async () => {
+    // 从前「按钮说什么」与「点下去去哪」各写一遍 `canPickup ? … : …` 级联 ——
+    // 改一处漏一处，就会出现「写着结清、点下去开柜门」。
+    const cases = [
+      {
+        body: detailBody({ status: 2, startAt: null }),
+        kind: 'waiting',
+        label: ORDER_COPY.continueWaiting,
+      },
+      {
+        body: storedBody(),
+        kind: 'pickup',
+        label: PICKUP_SHEET_COPY.pickupAction,
+      },
+      {
+        body: arrearsBody(),
+        kind: 'settle',
+        label: SETTLE_COPY.action,
+      },
+    ] as const
+
+    for (const item of cases) {
+      const { page } = await enter({ id: String(ORDER_ID) }, [item.body])
+      const view = viewOf(page)
+      expect(view.primaryAction, `kind 应为 ${item.kind}`).toBe(item.kind)
+      expect(view.primaryActionLabel, `label 应来自同一张表`).toBe(item.label)
+      expect(view.showPrimaryAction).toBe(true)
+      expect(view.showActionHint).toBe(false)
+    }
+  })
+
+  it('⚠️ 未定价的超时单（应收定不下来）：底栏**不给取件行动位**，只说「需人工处理」', async () => {
+    // A1：这类单的 `/pickup` 恒 `3002`（应收未定价），再点一次必然再失败。
+    // 底栏保留（它仍是这一屏的出口），但按钮整个不渲染，只留那一句人工处理。
+    const { page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+    ])
+
+    const view = viewOf(page)
+    expect(view.showActionBar).toBe(true)
+    expect(view.primaryAction).toBe('')
+    expect(view.primaryActionLabel).toBe('')
+    expect(view.showPrimaryAction).toBe(false)
+    // 句子按引用取自 `PICKUP_SHEET_COPY.manualRequired`（与取件层同一句，不新写）。
+    expect(view.showActionHint).toBe(true)
+    expect(view.actionHint).toBe(PICKUP_SHEET_COPY.manualRequired)
+    // 未定价 ⇒ 一个数都不画（A5），也不退回「参考」。
+    expect(view.showReference).toBe(false)
+    expect(view.showReceivable).toBe(false)
+    expect(JSON.stringify(view)).not.toContain('参考')
+
+    // 模板：主按钮受 `showPrimaryAction` 管，提示句单独一行。
+    expect(detailWxml()).toContain('wx:if="{{ showPrimaryAction }}"')
+    expect(detailWxml()).toContain('{{ actionHint }}')
+  })
+
+  it('⚠️ 死路单误触底栏主按钮也不开取件层、不跳等待页 —— 详情页没有第二个入口', async () => {
+    // 模板上那颗按钮已经受 `showPrimaryAction` 管；这一条挡的是**事件**这一侧：
+    // `onPrimaryAction` 只认三个已知出口，空串（死路）不落任何去向 —— 从前它会兜底
+    // 跳等待页，等于把「取件死路」变成一条「跳过去也办不成」的路。
+    const { wx, page } = await enter({ id: String(ORDER_ID) }, [
+      detailBody({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+    ])
+
+    ;(page.onPrimaryAction as () => void)()
+
+    expect(viewOf(page).pickupOrder).toBeNull()
+    expect(wx.redirectTo).not.toHaveBeenCalled()
+    expect(wx.navigateTo).not.toHaveBeenCalled()
   })
 
   it('⚠️ 取件层 success → 详情页 redirectTo 等待页（mode=pickup），不是 navigateTo', async () => {

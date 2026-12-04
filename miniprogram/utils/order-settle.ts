@@ -33,15 +33,9 @@
 // 判定在 `utils/order-amounts.ts`（谁在待付组），链路在这里（点下去发生什么）。
 
 import { settleOrder } from '../api/orders'
-import { SETTLE_COPY } from '../startup/copy'
+import { SETTLE_COPY, SETTLE_MESSAGE_PROBE } from '../startup/copy'
 import { showToast } from './feedback'
-
-/**
- * `13.24` 的业务码 `3002` —— 阶段不允许 / 已结清 / 欠费不可计算，**同一个码三种成因**。
- *
- * ⚠️ 不要为它加分支枚举：C 端只关心「钱有没有了掉」，而那件事在 `message` 里。
- */
-const ORDER_STATE_CHANGED = 3002
+import { CODE_ORDER_STATE_CHANGED } from './order-codes'
 
 /** 一次结清尝试的结果 —— 宿主只据此决定**要不要刷新**，别的都不需要。 */
 export interface SettleOutcome {
@@ -53,10 +47,14 @@ export interface SettleOutcome {
  * 服务端那句话是不是「已结清」。
  *
  * ⚠️ 认字不认码的理由见文件头：`3002` 同时表示「已结清」「未闭合」「不可计算」，
- * 而只有第一种是「用户要的事已经发生」。后端文案逐字「已结清，无待付金额」。
+ * 而只有第一种是「用户要的事已经发生」。
+ *
+ * ⚠️⚠️ 比的是**协议探针**（`SETTLE_MESSAGE_PROBE`），不是 toast 文案
+ * （`SETTLE_COPY.success`）：判据一旦绑在界面上那句话上，改一句提示就会把
+ * 「重复结清」重新归类成失败 —— 界面文案不该定义协议。
  */
 function alreadySettled(message: string | null): boolean {
-  return message !== null && message.includes(SETTLE_COPY.success)
+  return message !== null && message.includes(SETTLE_MESSAGE_PROBE)
 }
 
 /** 业务失败的那一句 —— 服务端给了就说服务端那句，没给才用兜底。 */
@@ -87,7 +85,7 @@ export async function settleOneOrder(orderId: number): Promise<SettleOutcome> {
     return { settled: true }
   }
 
-  if (result.error.code === ORDER_STATE_CHANGED && alreadySettled(result.error.message)) {
+  if (result.error.code === CODE_ORDER_STATE_CHANGED && alreadySettled(result.error.message)) {
     showToast(SETTLE_COPY.success)
     return { settled: true }
   }

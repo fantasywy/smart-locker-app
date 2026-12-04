@@ -28,7 +28,7 @@ import {
 } from '../../miniprogram/startup/copy'
 import { LOCKER_PATH, ORDER_DETAIL_PATH } from '../../miniprogram/utils/routes'
 import type { OrderSummary } from '../../miniprogram/types/orders'
-import type { InstalledWxStub } from '../helpers/wx'
+import type { InstalledWxStub, WxRequestOptions } from '../helpers/wx'
 
 const mocks = vi.hoisted(() => ({
   showToast: vi.fn(),
@@ -421,6 +421,28 @@ describe('#67 首页 · 进行中订单区', () => {
     expect(idsOf(page)).toEqual([7])
   })
 
+  it('⚠️ 待付单不进首页「进行中」—— 与订单列表同一口径（A3）', async () => {
+    // 取件后、关门落定前 `status` 可能仍是 2（#82）：物已在用户手上，它属于待付组。
+    // 列表早已按 `isArrearsOrder` 剔除，首页若只按 `isActiveOrder` 收下它，
+    // 同一张单在列表是「待付」、在首页却是「已存入」。
+    const pickedStillOpen = order({
+      id: 43,
+      status: 2,
+      startAt: '2026-10-23T08:00:00+08:00',
+      endAt: '2026-10-23T09:30:00+08:00',
+      unpaid: 1200,
+      paid: false,
+    })
+    const { page } = await enter([
+      listBody([pickedStillOpen, order({ id: 10, status: 2, startAt: null })]),
+      listBody([]),
+    ])
+
+    expect(idsOf(page)).toEqual([10])
+    expect(page.data.orderCount).toBe(1)
+    expect(JSON.stringify(page.data)).not.toContain('已存入')
+  })
+
   it('⚠️ 首屏加载失败只在订单区给「订单加载失败 / 重试」，扫码不受影响', async () => {
     const { wx, page } = await enter([networkFailure(), listBody([])])
 
@@ -613,8 +635,53 @@ describe('#83 首页 · 待付提示条', () => {
     expect(page.data.showArrearsHint).toBe(false)
   })
 
-  it('⚠️ 提示条的文案来自 copy.ts 的同一个家（没有第二份字面量）', () => {
-    expect(HOME_PAGE_COPY.arrearsHint).toBe(ARREARS_COPY.summary)
+  it('⚠️ 提示条是独立请求：汇总晚到（甚至不回）也不拖住「进行中」（A4）', async () => {
+    // spec 只要求「有欠费才出现」的一条提示条 —— 它不该坐在订单区的关键路径上。
+    const wxStub = installWxStub()
+    seedStorage('auth.refreshToken', 'REFRESH-1')
+    const queued: WxRequestOptions[] = []
+    wxStub.request.mockImplementation((options) => {
+      queued.push(options)
+    })
+    wxStub.navigateTo.mockImplementation(() => {})
+    wxStub.switchTab.mockImplementation(() => {})
+    wxStub.scanCode.mockImplementation(() => {})
+    wxStub.stopPullDownRefresh.mockImplementation(() => {})
+
+    const def = await loadPage()
+    const page = instantiate(def)
+    page.attached?.()
+    ;(page.onShow as () => void)()
+    await settle()
+
+    // 两条进行中流的顺序不变；汇总仍是第三条（只是不再与它们同一批等结果）。
+    expect(urlsOf(sentRequests(wxStub.request))).toEqual([ACTIVE_2, ACTIVE_4, ARREARS_URL])
+
+    // 只回两条进行中流 —— 汇总那条**故意不回**。
+    queued[0]?.success?.(jsonResponse(listBody([order({ id: 1, status: 2, startAt: null })])))
+    queued[1]?.success?.(jsonResponse(listBody([])))
+    await settle()
+
+    // 「进行中」已经画出来了：它不等汇总。
+    expect(page.data.ordersPhase).toBe('ready')
+    expect(idsOf(page)).toEqual([1])
+    expect(page.data.showArrearsHint).toBe(false)
+
+    // 汇总晚到 ⇒ 提示条晚出现（不是永远不出现）。
+    queued[2]?.success?.(jsonResponse(arrearsBody(2, 3600)))
+    await settle()
+
+    expect(page.data.showArrearsHint).toBe(true)
+    expect(page.data.arrearsHint).toBe('待付 2 笔 · ¥36.00')
+    expect(page.data.ordersPhase).toBe('ready')
+  })
+
+  it('⚠️ 提示条的文案只有一个家：`ARREARS_COPY.summary` 经 `arrearsSummaryOf` 生成', () => {
+    // 页面 `data.arrearsHint` 是**成品串**（模板替换在 `utils/order-amounts.ts`），
+    // 不是 copy.ts 里的另一项：`HOME_PAGE_COPY.arrearsHint` / `ORDER_LIST_COPY.arrearsSummary`
+    // 从来没有读取方，已删除（B8）—— 留着它们等于给同一句话留两个「看起来能用」的家。
+    expect(ARREARS_COPY.summary).toBe('待付 {count} 笔 · {amount}')
+    expect(stripComments(indexWxml())).toContain('{{ arrearsHint }}')
   })
 })
 
@@ -659,7 +726,6 @@ describe('#61 首页 · 文案与路由只有一个家', () => {
       SCAN_COPY.scanFailed,
       HOME_PAGE_COPY.ordersTitle,
       HOME_PAGE_COPY.viewAll,
-      HOME_PAGE_COPY.arrearsHint,
       HOME_PAGE_COPY.ordersLoadFailed,
       HOME_PAGE_COPY.ordersRetry,
       HOME_PAGE_COPY.refreshFailed,

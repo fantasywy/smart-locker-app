@@ -183,3 +183,83 @@ export function canLoadMore<T>(state: PagedList<T>): boolean {
 export function nextPage<T>(state: PagedList<T>): number {
   return state.page + 1
 }
+
+// ---------------------------------------------------------------------------
+// 「筛出来再翻页」的推进器（#81 B3）
+// ---------------------------------------------------------------------------
+
+/**
+ * 一次「翻到凑够为止」的结果 —— 中途任何一页失败时，`pageUntil` 返回 `null`
+ * （而不是把半批当整批：半批会让列表静默少一截，看起来只是「没有更多」）。
+ */
+export interface PageScan<T> {
+  /** 通过 `accept` 的条目（已按 `keyOf` 去重）。 */
+  readonly items: T[]
+  /** 最近一次响应的 `total` —— 与 `canLoadMore()` 同一个事实来源。 */
+  readonly total: number
+  /** 已经请求到第几页（**不是**按条数推算的）。 */
+  readonly page: number
+}
+
+/** `pageUntil()` 的入参 —— 每个字段都是某条流自己的事实，函数本身不知道订单是什么。 */
+export interface PageUntilOptions<T> {
+  /** 每页请求多少条 —— 终止条件里的那个数，必须与 `fetchPage` 实际请求的一致。 */
+  readonly pageSize: number
+  /** 从第几页开始（首页是 1；加载更多是 `已请求页 + 1`）。 */
+  readonly startPage: number
+  /** 取第 N 页；**失败返回 `null`**（`api/` 的 `ok: false` 收敛成它）。 */
+  readonly fetchPage: (page: number) => Promise<PageOf<T> | null>
+  /** 这一行算不算本条流要的（服务端没有对应筛选参数，只能客户端筛）。 */
+  readonly accept: (item: T) => boolean
+  /** 去重键 —— 末页钳制会让同一行重复出现。 */
+  readonly keyOf: (item: T) => number
+  /** 凑够几条就停（「凑满一页」就是页大小）。 */
+  readonly minRows: number
+  /**
+   * **跨批次**共用的去重集（缺省是本次调用私有的）。
+   *
+   * ⚠️ 只写入**通过 `accept` 且尚未出现**的键：被筛掉的行不该占位 ——
+   * 历史流里那张待付单每次刷新都会重新出现，记进去没有意义。
+   */
+  readonly seen?: Set<number>
+}
+
+/**
+ * **从 `startPage` 起一页页翻，直到凑够 `minRows` 条或 `total` 耗尽**。
+ *
+ * 这是 #81 里两条「筛出来再翻」的流共用的唯一骨架（历史流与待付流）：
+ * 「同一种结果形状 `{ok, items, total, page}`、同一个 `(page - 1) * pageSize >= total`
+ * 终止条件、同样的 `page - 1` 回传」—— 各写一遍时它们是两份一模一样的循环，
+ * 而两份循环里任何一处终止条件被改错，症状都是「到底了还在重复末页」。
+ *
+ * ⚠️ **终止条件不是「这一页筛完是空的」**：后端分页越界**钳制到末页**，
+ * 「请求越界页返回空列表」不会发生 ⇒ 按空判会无限重复末页（见本文件头的说明）。
+ * ⚠️ 本函数**不碰 `wx.*`、不碰请求层**：`fetchPage` 由调用方注入（`api/` 的调用在页面）。
+ */
+export async function pageUntil<T>(options: PageUntilOptions<T>): Promise<PageScan<T> | null> {
+  const { pageSize, startPage, fetchPage, accept, keyOf, minRows } = options
+  const seen = options.seen ?? new Set<number>()
+  const items: T[] = []
+  let total = 0
+  let page = startPage
+
+  for (;;) {
+    const result = await fetchPage(page)
+    if (result === null) return null
+
+    total = result.total
+    for (const item of result.records) {
+      if (!accept(item)) continue
+      const key = keyOf(item)
+      if (seen.has(key)) continue
+      seen.add(key)
+      items.push(item)
+    }
+    page += 1
+
+    if (items.length >= minRows) break
+    if ((page - 1) * pageSize >= total) break
+  }
+
+  return { items, total, page: page - 1 }
+}

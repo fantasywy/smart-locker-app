@@ -17,6 +17,7 @@ import {
   canLoadMore,
   createPagedList,
   nextPage,
+  pageUntil,
   PAGE_SIZE,
   type PageOf,
 } from '../../miniprogram/utils/pagination'
@@ -193,5 +194,113 @@ describe('#23 页码推导（服务端页码从 1 开始）', () => {
     // 而列表里只有第 1 页，**第 2 页整段凭空消失**。
     expect(state.page).toBe(1)
     expect(nextPage(state)).toBe(2)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #81 B3 「翻到凑够为止」的推进器 —— 历史流与待付流共用同一副骨架
+// ---------------------------------------------------------------------------
+
+describe('#81 B3 pageUntil：筛出来再翻页的推进器', () => {
+  interface Row {
+    id: number
+    owed: boolean
+  }
+
+  const row = (id: number, owed = false): Row => ({ id, owed })
+  const owedPage = (rows: Row[], total: number): PageOf<Row> => ({ records: rows, total })
+
+  /** 按页码取响应；返回 `null` 表示这一次请求失败（api 层的 `ok: false`）。 */
+  function fetcher(pages: readonly (PageOf<Row> | null)[], asked: number[]) {
+    return async (page: number): Promise<PageOf<Row> | null> => {
+      asked.push(page)
+      return pages[page - 1] ?? null
+    }
+  }
+
+  it('⚠️ 凑够 `minRows` 就停，并如实回传「最后请求到第几页」', async () => {
+    const asked: number[] = []
+    const pages = [
+      owedPage([row(1), row(2)], 40),
+      owedPage([row(3, true), row(4)], 40),
+      owedPage([row(5, true), row(6, true), row(7)], 40),
+      // 不会被请求到。
+      owedPage([row(8, true)], 40),
+    ]
+
+    const scanned = await pageUntil({
+      pageSize: 10,
+      startPage: 1,
+      minRows: 3,
+      accept: (item) => item.owed,
+      keyOf: (item) => item.id,
+      fetchPage: fetcher(pages, asked),
+    })
+
+    expect(asked).toEqual([1, 2, 3])
+    expect(scanned).toEqual({ items: [row(3, true), row(5, true), row(6, true)], total: 40, page: 3 })
+  })
+
+  it('⚠️ 终止条件只认 `(page - 1) * pageSize >= total` —— 不是「这一页筛完是空的」', async () => {
+    // 后端分页越界会**钳制到末页**：第 3 页请求回来的还是同一批行。
+    // 按「这一页筛完是空的」判断的实现会在这里无限重复末页（本仓库的第一条分页纪律）；
+    // 只认 total 的写法在 `3 * 10 >= 25` 那一刻停下。
+    const asked: number[] = []
+    const clamped = owedPage(
+      Array.from({ length: 10 }, (_, index) => row(index + 1)),
+      25,
+    )
+    const pages = [clamped, clamped, clamped]
+
+    const scanned = await pageUntil({
+      pageSize: 10,
+      startPage: 1,
+      minRows: 5,
+      accept: (item) => item.owed,
+      keyOf: (item) => item.id,
+      fetchPage: fetcher(pages, asked),
+    })
+
+    expect(asked).toEqual([1, 2, 3])
+    expect(scanned).toEqual({ items: [], total: 25, page: 3 })
+  })
+
+  it('⚠️ 去重集跨批次共用：已出现过的 id 不再收入，被筛掉的行也不写进去', async () => {
+    const asked: number[] = []
+    const seen = new Set<number>([1])
+    // 从第 4 页起：前三个槽位空着（不会被请求）。
+    const pages: (PageOf<Row> | null)[] = [null, null, null, owedPage([row(1, true), row(2, true), row(3)], 20)]
+
+    const scanned = await pageUntil({
+      pageSize: 10,
+      startPage: 4,
+      minRows: 1,
+      accept: (item) => item.owed,
+      keyOf: (item) => item.id,
+      seen,
+      fetchPage: fetcher(pages, asked),
+    })
+
+    expect(asked).toEqual([4])
+    expect(scanned?.items).toEqual([row(2, true)])
+    expect(scanned?.page).toBe(4)
+    expect([...seen].sort((left, right) => left - right)).toEqual([1, 2])
+  })
+
+  it('⚠️ 中途一次请求失败 ⇒ 整体 `null`（页面据此走「加载失败」，不把半批当整批）', async () => {
+    const asked: number[] = []
+    const pages = [owedPage([row(1)], 30), null]
+
+    const scanned = await pageUntil({
+      pageSize: 10,
+      startPage: 1,
+      minRows: 3,
+      accept: (item) => item.owed,
+      keyOf: (item) => item.id,
+      fetchPage: fetcher(pages, asked),
+    })
+
+    expect(scanned).toBeNull()
+    expect(asked).toEqual([1, 2])
   })
 })

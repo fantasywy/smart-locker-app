@@ -33,6 +33,10 @@
 //   ⚠️ 这一支判的是**欠费读模型**（`utils/order-amounts.ts`），不是状态码 ——
 //   待付是派生视图，`status 3` 与 `4` 都可能是待付单，也都可以不是。
 //
+// **取件死路**（未定价的超时单，`requiresManualHandling`）→ 底栏**不画按钮**：
+// 这类单的 `/pickup` 恒 `3002`（应收未定价，唯一出口是管理端人工闭合），
+// 给它一颗按钮就是给一条永远走不通的路。底栏保留一句「需人工处理，请联系客服」。
+//
 // ## 取消只在本页出现
 //
 // 待存入（`status === 2 && startAt === null`）可取消。弹窗文案与等待页**同一套**
@@ -54,7 +58,8 @@ import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatFullTime, formatOrderTime } from '../../utils/datetime'
 import { formatMoney } from '../../utils/money'
 import { arrearsAmountOf, isArrearsOrder, settledAmountOf } from '../../utils/order-amounts'
-import { amountViewOf, isPricedOrder } from '../../utils/order-pricing'
+import { CODE_ORDER_STATE_CHANGED } from '../../utils/order-codes'
+import { amountViewOf, isPricedOrder, requiresManualHandling } from '../../utils/order-pricing'
 import { settleOneOrder } from '../../utils/order-settle'
 import { canPickupOrder, isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
 import { WAITING_PATH } from '../../utils/routes'
@@ -71,9 +76,6 @@ const ORDER_NOT_FOUND = 3001
 
 /** `13.9` 非本人订单（契约 §13.9 :1197）。 */
 const ORDER_FORBIDDEN = 8003
-
-/** `13.10` 取消被拒：订单状态已变化 / 开门指令已回执（契约 §13.10 :1204）。 */
-const ORDER_STATE_CHANGED = 3002
 
 /** 页面态 —— 首屏骨架 / 正常 / 不存在 / 页内失败。 */
 type DetailPhase = 'loading' | 'ready' | 'missing' | 'loadFailed'
@@ -154,7 +156,12 @@ interface OrderDetailPageData {
    * （不靠按钮文案判分支：文案会改，去向不能跟着改）。
    */
   primaryAction: 'waiting' | 'pickup' | 'settle' | ''
+  /** 底栏主按钮是否渲染 —— 取件死路单为 `false`（底栏仍留着，只放一句提示）。 */
+  showPrimaryAction: boolean
   primaryActionLabel: string
+  /** 底栏的人工处理提示 —— 取件死路单的唯一内容（行动位的替代）。 */
+  showActionHint: boolean
+  actionHint: string
   showCancel: boolean
   cancelActionLabel: string
   cancelDisabled: boolean
@@ -320,6 +327,9 @@ function feeViewOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
   }
 
   // 已定价但还没支付（未闭合超时单）：应收已定格，词是「本次应收」。
+  // ⚠️ `view.amount === null`（应收未定价）时整块不画，**不退回「参考金额」**：
+  // 这类单的应收永远定不下来（出口是管理端人工闭合），而 AC1 的未定价分支
+  // 不覆盖它（见 `utils/order-pricing.ts` 文件头的「AC1 不覆盖」一节）。
   if (isPricedOrder(order)) {
     const view = amountViewOf(order)
     return {
@@ -330,8 +340,9 @@ function feeViewOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
     }
   }
 
-  // 未定价：参考金额 + 一句说明。说明句只在**还没取件**时成立 —— 取件之后
-  // 金额已经定格，再谈「以取件时计算」就是又一句过期的话。
+  // 未定价的**正常**单：参考金额 + 一句说明。说明句只在**还没取件**时成立 ——
+  // 取件之后金额已经定格，再谈「以取件时计算」就是又一句过期的话。
+  // ⚠️ 应收未定价的超时单走不到这里（它在上面的 `isPricedOrder` 支就结束了）。
   return {
     ...cleared,
     showReference: order.estimatedAmount !== null,
@@ -363,6 +374,58 @@ function paymentsOf(detail: OrderDetailResponse): PaymentRow[] {
   }))
 }
 
+/**
+ * 主行动的种类 → 那个词。**一张表**：`kind` 决定去向，`label` 是它唯一对应的说法。
+ *
+ * ⚠️ 从前这两件事各写一遍 `canPickup ? … : canCancel ? … : isArrears ? …` 级联，
+ * 改一处漏一处就会让「按钮说什么」与「点下去去哪」分叉（写着结清、点下去开柜门）。
+ */
+const PRIMARY_ACTIONS = {
+  pickup: PICKUP_SHEET_COPY.pickupAction,
+  waiting: ORDER_COPY.continueWaiting,
+  settle: SETTLE_COPY.action,
+} as const
+
+type PrimaryActionKind = keyof typeof PRIMARY_ACTIONS
+
+/** 参与主行动派生的四个判定 —— 每个都由自己的唯一实现在我这边算好再传进来。 */
+interface PrimaryActionFlags {
+  /** 取件入口（与共享取件层同一条谓词）。 */
+  canPickup: boolean
+  /** 待存入：可取消（本页独有的出口）。 */
+  canCancel: boolean
+  /** 已交付 ∧ 未收 > 0：结清。 */
+  isArrears: boolean
+  /** 取件死路：**没有任何出口**（级联第一支直接落空）。 */
+  blocked: boolean
+}
+
+/**
+ * 唯一的派生顺序 —— 取件排第一，因为物还在柜里时拿回东西最要紧。
+ *
+ * 三个出口本该互斥（取件要 `endAt` 空、结清要 `endAt` 有值、取消要还没存入）；
+ * 万一同时为真，这张表的顺序就是仲裁，不再有第二处 `?:`。
+ */
+const PRIMARY_ACTION_ORDER: readonly {
+  kind: PrimaryActionKind
+  when: (flags: PrimaryActionFlags) => boolean
+}[] = [
+  { kind: 'pickup', when: (flags) => flags.canPickup },
+  { kind: 'waiting', when: (flags) => flags.canCancel },
+  { kind: 'settle', when: (flags) => flags.isArrears },
+]
+
+/** 主行动的一次派生 —— `kind` 与 `label` 一起给出（同源，不可能各说各话）。 */
+function primaryActionOf(flags: PrimaryActionFlags): {
+  kind: PrimaryActionKind | ''
+  label: string
+} {
+  if (flags.blocked) return { kind: '', label: '' }
+  const match = PRIMARY_ACTION_ORDER.find((entry) => entry.when(flags))
+  if (match === undefined) return { kind: '', label: '' }
+  return { kind: match.kind, label: PRIMARY_ACTIONS[match.kind] }
+}
+
 /** 主行动 / 取消 / 历史单出口 —— 每个判定只算一次，避免「按钮文案」与「点击去向」分叉。 */
 function actionsOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
   // ⚠️ 四个判定各有唯一实现：取件入口与共享取件层同一条（`canPickupOrder`），
@@ -373,29 +436,26 @@ function actionsOf(order: OrderDetailOrder): Partial<OrderDetailPageData> {
   const isHistory = isEndedOrder(order)
   // 待付 = 已交付 ∧ 未收 > 0：结清是**欠费**的出口，不是生命周期的下一格。
   const isArrears = isArrearsOrder(order)
+  // 取件死路（未定价的超时单）：`/pickup` 恒 `3002`，唯一出口是管理端人工闭合。
+  // ⇒ 底栏**不给行动位**，只说那一句人工处理（判词在 `utils/order-pricing.ts`）。
+  const manualPickup = requiresManualHandling(order)
 
-  // 三个出口互斥：取件要 `endAt` 为空，结清要 `endAt` 有值，取消要还没存入。
-  // 顺序只影响「万一同真」时谁赢 —— 取件排第一，因为物还在柜里时拿回东西最要紧。
-  const primaryAction: OrderDetailPageData['primaryAction'] = canPickup
-    ? 'pickup'
-    : canCancel
-      ? 'waiting'
-      : isArrears
-        ? 'settle'
-        : ''
-  const primaryActionLabel = canPickup
-    ? PICKUP_SHEET_COPY.pickupAction
-    : canCancel
-      ? ORDER_COPY.continueWaiting
-      : isArrears
-        ? SETTLE_COPY.action
-        : ''
+  const { kind: primaryAction, label: primaryActionLabel } = primaryActionOf({
+    canPickup,
+    canCancel,
+    isArrears,
+    blocked: manualPickup,
+  })
 
   return {
     canPickup,
-    showActionBar: canPickup || canCancel || isArrears,
+    showActionBar: manualPickup || canPickup || canCancel || isArrears,
     primaryAction,
+    // 底栏而不是「没有底栏」：用户需要一个能读到原因的出口，只是那个出口不是按钮。
+    showPrimaryAction: primaryAction !== '',
     primaryActionLabel,
+    showActionHint: manualPickup,
+    actionHint: manualPickup ? PICKUP_SHEET_COPY.manualRequired : '',
     showCancel: canCancel,
     cancelActionLabel: ORDER_CANCEL_COPY.action,
     showScanEntry: isHistory,
@@ -588,7 +648,7 @@ async function cancel(page: OrderDetailPageInstance): Promise<void> {
   page.setData({ cancelDisabled: false })
 
   if (!result.ok) {
-    if (result.error.code === ORDER_STATE_CHANGED) {
+    if (result.error.code === CODE_ORDER_STATE_CHANGED) {
       // 服务端状态已变：契约逐字告知，再静默刷新一次把最新状态画回来。
       await alert({ title: ORDER_CANCEL_COPY.title, message: ORDER_CANCEL_COPY.rejected })
       await load(page, 'refresh')
@@ -714,7 +774,10 @@ Component<OrderDetailPageData, Record<string, never>, OrderDetailPageMethods, []
 
     showActionBar: false,
     primaryAction: '',
+    showPrimaryAction: false,
     primaryActionLabel: '',
+    showActionHint: false,
+    actionHint: '',
     showCancel: false,
     cancelActionLabel: ORDER_CANCEL_COPY.action,
     cancelDisabled: false,
@@ -741,15 +804,18 @@ Component<OrderDetailPageData, Record<string, never>, OrderDetailPageMethods, []
 
     onPrimaryAction(): void {
       const page = this as unknown as OrderDetailPageInstance
-      if (page.data.primaryAction === 'pickup') {
+      const kind = page.data.primaryAction
+      if (kind === 'pickup') {
         openPickup(page)
         return
       }
-      if (page.data.primaryAction === 'settle') {
+      if (kind === 'settle') {
         void settle(page)
         return
       }
-      continueWaiting(page)
+      // ⚠️ 只认三个已知出口：空串是**取件死路**（底栏没有按钮，正常点不到），
+      // 兜底去等待页会把它变成一条「跳过去也办不成」的路。
+      if (kind === 'waiting') continueWaiting(page)
     },
 
     onCancel(): void {

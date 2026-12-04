@@ -44,6 +44,7 @@ import {
   NEARBY_COPY,
   ARREARS_COPY,
   SETTLE_COPY,
+  SETTLE_MESSAGE_PROBE,
   ARREARS_GATE_COPY,
 } from '../../miniprogram/startup/copy'
 
@@ -675,6 +676,28 @@ describe('文案的「同一个值只有一个家」', () => {
     }
   })
 
+  it('⚠️ 结清的**探针**与 **toast 文案**是两个常量，且探针只有一个家（B7）', () => {
+    // 判据曾是 `message.includes(SETTLE_COPY.success)` —— 界面文案成了协议：
+    // 给 toast 润个色就把「重复结清」重新归类成失败。
+    // ⇒ 探针是服务端那句话（协议），success 是给人看的那句话（文案），各管一件事。
+    expect(SETTLE_MESSAGE_PROBE).toBe('已结清，无待付金额')
+    expect(SETTLE_COPY.success).toBe('已结清')
+    expect(SETTLE_MESSAGE_PROBE).not.toBe(SETTLE_COPY.success)
+
+    // 探针的完整字面量只许出现在 `copy.ts`（它的家）；别处只能按引用取值。
+    const home = rel(join(startupDir, 'copy.ts'))
+    const offenders = collect(miniprogramDir, ['.ts', '.wxml', '.js'])
+      .filter((file) => file !== join(startupDir, 'copy.ts'))
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes(SETTLE_MESSAGE_PROBE))
+      .map(rel)
+
+    expect(
+      offenders,
+      `探针「${SETTLE_MESSAGE_PROBE}」出现在这些文件里 —— 它只能有一个家（${home}）：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([])
+  })
+
   it('⚠️ 确认弹窗的「取消」不再被任何表重新抄一遍', () => {
     // `CONFIRM_COPY.cancel` 是那几个中性取消按钮的唯一家：资料弹层 / 取件确认弹层 /
     // 重新开门弹窗 / 城市选择器都引用它。判据取源码里的赋值形态 ——
@@ -751,5 +774,27 @@ describe('#85 有欠费拦新单 · 只有一个判定点，且取件永不被�
       `以下页面自己查了待付汇总 —— 能否下单只由 5005 裁决，前端不预查：\n` +
         offenders.map((f) => `  • ${f}`).join('\n'),
     ).toEqual([])
+  })
+})
+
+describe('#81 B6 「同一个码」只有一个家', () => {
+  it('⚠️ `3002` 只在 `utils/order-codes.ts` 出现 —— 四个接入点共用同一个常量', () => {
+    // `3002` 在四个端点上语义不同（13.10 取消 / 13.23 取件 / 13.24 结清），
+    // 而 C 端有四处在认它（取件层 / 等待页 / 详情页 / 结清适配层）。
+    // 每处各写一个 `const ORDER_STATE_CHANGED = 3002` 时，「这个码在这条链路上
+    // 意味着什么」会随各自注释漂移成四个版本 —— 收进一个模块，说明只写一次。
+    //
+    // ⚠️ 判据读**剥注释后**的源码：注释里讨论这个码是必要的契约说明
+    //    （本文件自己就讨论了很多次）。
+    const home = rel(join(miniprogramDir, 'utils', 'order-codes.ts'))
+    const offenders = collect(miniprogramDir, ['.ts', '.wxml', '.js'])
+      .filter((file) => stripComments(readFileSync(file, 'utf8')).includes('3002'))
+      .map(rel)
+
+    expect(
+      offenders,
+      `「3002」出现在这些文件里 —— 它只能有一个家（${home}）：\n` +
+        offenders.map((f) => `  • ${f}`).join('\n'),
+    ).toEqual([home])
   })
 })

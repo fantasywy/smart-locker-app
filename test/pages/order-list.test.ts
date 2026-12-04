@@ -25,6 +25,7 @@ import {
   ORDER_STATUS_LABELS,
   PAGE_TITLES,
   SETTLE_COPY,
+  SETTLE_MESSAGE_PROBE,
 } from '../../miniprogram/startup/copy'
 import { LOCKER_PATH, ORDER_DETAIL_PATH, WAITING_PATH } from '../../miniprogram/utils/routes'
 import type { OrderSummary } from '../../miniprogram/types/orders'
@@ -165,15 +166,14 @@ function arrearsRow(id: number, overrides: Partial<OrderSummary> = {}): OrderSum
 }
 
 /**
- * 「没有欠费」的两条响应 —— #83 的第三条流：`13.25` 汇总 + 待付查询的第 1 页。
+ * 「没有欠费」的唯一一条响应 —— `13.25` 汇总回 `0 / 0`。
  *
- * ⚠️ 待付组**有自己的查询**（ADR-0004 §4）：历史流按 10 条分页、列表端点没有筛选参数，
- * 所以它是一条独立的、可继续往后翻页的循环，不复用历史组的游标。
- * 老用例只关心原有两条流，`arrange()` 默认把这两条空响应接在首查之后 ——
+ * ⚠️ 它**只有一条**：`orderCount === 0` 时待付查询一条都不发（A2）。此前这里
+ * 还多排一条空的列表页，那正是「不欠钱也全量扫历史」的旧行为的影子。
  * 要欠费数据的用例按「汇总 → 待付页 1 → 待付页 2 …」的顺序自己交代。
  */
 function noArrears(): ArrangedResponse[] {
-  return [arrearsBody(0, 0), listBody([], 0)]
+  return [arrearsBody(0, 0)]
 }
 
 type ArrangedResponse = Record<string, unknown> | { errMsg: string }
@@ -375,15 +375,36 @@ describe('#66 订单列表 · 两条流分页（零后端改动）', () => {
     const { wx } = await enter([listBody([], 0), listBody([], 0), listBody([], 0)])
 
     // 前三条是 #66 的既有序列（进行中两条 + 历史第 1 页），一条都不许变。
-    // 之后是 #83 的待付流：先是 `13.25` 汇总，再是**它自己的**分页循环（从第 1 页起）。
-    // ⚠️ 待付查询不带 `status` ⇒ 与历史流是同一种 URL 形状，所以第 1 页会出现两次。
+    // 之后是 `13.25` 汇总 —— 而**无欠费（`0/0`）时不发待付查询**（A2）：
+    // 那一步是逐页串行扫描，不欠钱的用户不该在每次 onShow / 下拉时全量扫历史。
     expect(urlsOf(sentRequests(wx.request))).toEqual([
       ACTIVE_2,
       ACTIVE_4,
       HISTORY_PAGE(1),
       ARREARS_URL,
-      HISTORY_PAGE(1),
     ])
+  })
+
+  it('⚠️ 汇总说 `0/0` ⇒ 一条待付查询都不发；说 `N > 0` 才翻页（查询不带 status）', async () => {
+    const noArrearsPage = await enter([listBody([], 0), listBody([], 0), listBody([], 0)])
+    expect(urlsOf(sentRequests(noArrearsPage.wx.request))).not.toContain(HISTORY_PAGE(2))
+    expect(
+      urlsOf(sentRequests(noArrearsPage.wx.request)).filter((url) => url === HISTORY_PAGE(1)),
+    ).toHaveLength(1)
+
+    const owed = arrearsRow(60)
+    const withArrears = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody([], 0),
+      arrearsBody(1, 3600),
+      listBody([owed], 1),
+    ])
+    // 待付查询不带 `status` ⇒ 与历史流是同一种 URL 形状，所以第 1 页会出现两次。
+    expect(
+      urlsOf(sentRequests(withArrears.wx.request)).filter((url) => url === HISTORY_PAGE(1)),
+    ).toHaveLength(2)
+    expect(idsOf(withArrears.page, 'arrearsOrders')).toEqual([60])
   })
 
   it('⚠️ 任一进行中流 total > 20 时出现「还有更多进行中订单」，点击翻该状态的下一页', async () => {
@@ -677,7 +698,7 @@ describe('#83 订单列表 · 待付组（三分组）', () => {
 
   it('⚠️ 汇总端点失败时列表照常：进行中与已结束仍在，只是没有汇总条', async () => {
     const owed = arrearsRow(60)
-    const { page } = await enter([
+    const { wx, page } = await enter([
       listBody([order({ id: 1, status: 2, startAt: null })], 1),
       listBody([], 0),
       listBody([owed], 1),
@@ -690,6 +711,11 @@ describe('#83 订单列表 · 待付组（三分组）', () => {
     expect(idsOf(page, 'arrearsOrders')).toEqual([60])
     expect(page.data.showArrearsGroup).toBe(true)
     expect(page.data.showArrearsSummary).toBe(false)
+    // ⚠️ 汇总挂了 ⇒ **退回按页扫描**：拿不到 N 不等于没有欠费，
+    // 不能因为汇总失败就让待付组隐身。历史第 1 页 + 待付扫描第 1 页共两次。
+    expect(
+      urlsOf(sentRequests(wx.request)).filter((url) => url === HISTORY_PAGE(1)),
+    ).toHaveLength(2)
   })
 
   it('⚠️ 跨页「去待付组」：意图在 onShow 被消费，读后即清，并滚到待付组', async () => {
@@ -771,7 +797,9 @@ describe('#84 订单列表 · 待付行结清', () => {
     // 用户想做的事已经达成 —— 只说一句成功，没有第二种提示。
     expect(mocks.showToast).toHaveBeenCalledTimes(1)
     expect(mocks.showToast).toHaveBeenCalledWith(SETTLE_COPY.success)
-    // 「已结清」三个字就是识别这条 3002 的判据（协议锚点，改文案要同步改后端口径）。
+    // ⚠️ 识别这条 3002 的锚点是**探针**（服务端那句话），不是 toast 文案：
+    // 两者拆成两个常量之后，改一句「已结清」不会再把重复结清归类成失败。
+    expect(SETTLE_MESSAGE_PROBE).toBe('已结清，无待付金额')
     expect(SETTLE_COPY.success).toBe('已结清')
     // 不重试：恰好一条 POST。
     expect(requestsTo(sentRequests(wx.request), SETTLE_URL(60))).toHaveLength(1)
@@ -800,6 +828,29 @@ describe('#84 订单列表 · 待付行结清', () => {
     // 失败不刷新：这一单还留在待付组（用户可再点一次）。
     expect(idsOf(page, 'arrearsOrders')).toEqual([60])
     expect(sentRequests(wx.request)).toHaveLength(6)
+  })
+
+  it('⚠️ 探针不是文案：只含「已结清」三个字的 3002 不再算成功（B7）', async () => {
+    // 从前判据是 `message.includes(SETTLE_COPY.success)` —— 于是**界面文案成了协议**：
+    // 给 toast 润个色，就会把「重复结清」重新归类成失败。
+    // 现在认的是服务端那句完整的话（`SETTLE_MESSAGE_PROBE`）；
+    // 只命中 toast 文案三个字的 3002 属于「同码不同因」，按失败归因。
+    const owed = arrearsRow(60)
+    const { wx, page } = await enter([
+      listBody([], 0),
+      listBody([], 0),
+      listBody([owed], 1),
+      arrearsBody(1, 3600),
+      listBody([owed], 1),
+      { code: 3002, message: SETTLE_COPY.success, data: null },
+    ])
+
+    ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 60 } })
+    await settle()
+
+    // 失败态：不刷新，这一单还在待付组（只有 6 条请求 = 首查 + 那一次结清）。
+    expect(sentRequests(wx.request)).toHaveLength(6)
+    expect(idsOf(page, 'arrearsOrders')).toEqual([60])
   })
 
   it('⚠️ 网络失败：一句「没收到结果」+ **不自动重试**（结清不是资金幂等响应）', async () => {
@@ -962,6 +1013,34 @@ describe('#66 订单列表 · 卡片接线', () => {
     expect(wx.navigateTo).toHaveBeenCalledWith({
       url: `/${WAITING_PATH}?orderId=1&mode=drop`,
     })
+  })
+
+  it('⚠️ 未定价的超时单（取件死路）：宿主也不开取件层 —— 页面不是第二个入口', async () => {
+    // 卡片层已经不给行动位（`order-card` 的 `showHint`，见组件测试）；这一条挡的是
+    // **宿主**这一侧：即使有人把 `action` 事件递进来，列表页也不该打开取件层 ——
+    // 那一层对这类单只会拿到 `3002`。判词仍只来自 `utils/order-pricing.ts`。
+    const deadEnd = order({
+      id: 61,
+      status: 4,
+      startAt: '2025-04-01T09:00:00+08:00',
+      endAt: null,
+      // 服务端仍在按 now() 现算的参考值 —— 未知 ≠ 零。
+      estimatedAmount: 9900,
+      unpaid: null,
+    })
+    // 已超时未取件的单走 `status=4` 那条进行中流（别塞进 `status=2` 的响应里 ——
+    // 那会被 `activeStreamOf` 按状态过滤掉，测的就不是死路了）。
+    const { wx, page } = await enter([listBody([], 0), listBody([deadEnd], 1), listBody([], 0)])
+
+    expect(idsOf(page, 'activeOrders')).toEqual([61])
+
+    ;(page.onCardAction as (event: unknown) => void)({ detail: { id: 61 } })
+    await settle()
+
+    expect(page.data.pickupOrder).toBe(null)
+    expect(wx.navigateTo).not.toHaveBeenCalled()
+    // 零取件请求：页面只是没开层，组件也没被叫起来。
+    expect(urlsOf(sentRequests(wx.request)).some((url) => url.includes('/pickup'))).toBe(false)
   })
 
   it('⚠️ 已存入主行动 → 打开共享取件层，不自己跳转、不画支付界面', async () => {

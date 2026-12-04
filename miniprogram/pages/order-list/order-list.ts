@@ -11,11 +11,13 @@
 //    触底加载同样连续跳过，直到凑够 10 条或服务端已无更多。
 //    ⚠️ 上面这条是**历史流**；待付组有自己的第三条流，见下。
 //
-// 3. **待付**（#83）：`GET /arrears` 汇总（`{orderCount, totalUnpaid}`）**加上**
-//    一条**它自己的**分页循环 `GET /orders?pageSize=10&page=N`（不带 `status`）——
+// 3. **待付**（#83）：**先**取 `GET /arrears` 汇总（`{orderCount, totalUnpaid}`）；
+//    `orderCount === 0`（契约的「无欠费」是 `0 / 0`）⇒ 那条分页循环**一条都不发**。
+//    有欠费才跑**它自己的**分页循环 `GET /orders?pageSize=10&page=N`（不带 `status`）——
 //    逐页筛「已交付 ∧ 未收 > 0」的行，一页凑不满就继续翻，直到凑满一页或 `total` 耗尽。
 //    ⚠️ 它**不复用历史组的游标**：列表端点没有 `unpaid` 之类筛选参数（ADR-0004 §4），
 //    靠过滤已经加载的两组数据筛不出第 3 页之后的欠费单。
+//    ⚠️ **汇总失败时退回无条件扫描**：拿不到 N 不等于没有欠费。
 //
 // ## 待付是**派生视图**，不是生命周期阶段
 //
@@ -62,12 +64,14 @@ import { showToast } from '../../utils/feedback'
 import { mergeActiveOrders } from '../../utils/order-active'
 import { arrearsSummaryOf, isArrearsOrder } from '../../utils/order-amounts'
 import { cardOrderOf } from '../../utils/order-card'
+import { requiresManualHandling } from '../../utils/order-pricing'
 import { takeOrderListTab } from '../../utils/order-list-intent'
 import { settleOneOrder } from '../../utils/order-settle'
 import { isEndedOrder, resolveOrderStatus } from '../../utils/order-status'
 import { ORDER_DETAIL_PATH, WAITING_PATH } from '../../utils/routes'
 import { scanToLocker } from '../../utils/scan-locker'
-import type { PageOf } from '../../utils/pagination'
+import { pageUntil } from '../../utils/pagination'
+import type { PageOf, PageUntilOptions } from '../../utils/pagination'
 import type {
   ArrearsResponse,
   OrderCardOrder,
@@ -364,47 +368,51 @@ function handleLoadFailure(page: OrderListPageInstance, source: LoadSource): voi
 }
 
 /**
+ * 两条「筛出来再翻」的流共用的一次推进 —— 骨架在 `utils/pagination.ts` 的 `pageUntil()`。
+ *
+ * ⚠️ 这里只绑本条流自己的三件事：页大小、`accept` 谓词、去重集。
+ * 终止条件（`(page - 1) * pageSize >= total`）与 `page - 1` 回传都在那一个实现里 ——
+ * 两条流各写一遍时它们是两份一模一样的循环，任何一处改错都表现为「到底了还在重复末页」。
+ */
+async function scanOrders(
+  options: Omit<PageUntilOptions<OrderSummary>, 'fetchPage'>,
+): Promise<{ ok: true; items: OrderSummary[]; total: number; page: number } | { ok: false }> {
+  const scanned = await pageUntil<OrderSummary>({
+    ...options,
+    fetchPage: async (page) => {
+      const result = await getOrders({ pageSize: options.pageSize, page })
+      return result.ok ? result.data : null
+    },
+  })
+  return scanned === null ? { ok: false } : { ok: true, ...scanned }
+}
+
+/**
  * 历史流的一批 —— 从 `startPage` 起连续翻页，直到凑够 `minimum` 条新记录
  * 或服务端已无更多。
  *
- * ⚠️ **跳过的是「已出现过」的 id**（进行中 + 本批之前已收的历史），
- * 并按 `page * pageSize >= total` 终止 —— 服务端分页越界会钳制到末页，
- * 「按空数组判断」会无限重复末页（`utils/pagination.ts` 的既有裁决）。
+ * ⚠️ **跳过的是「已出现过」的 id**（进行中 + 本批之前已收的历史）；被筛掉的行
+ * （不属于终局 / 是待付单）**不**记入 `shownIds` —— 那张单每次刷新都会重新出现，
+ * 记进去没有意义。
  */
 async function fetchHistoryBatch(
   shownIds: Set<number>,
   startPage: number,
   minimum: number,
 ): Promise<{ ok: true; items: OrderSummary[]; total: number; page: number } | { ok: false }> {
-  const items: OrderSummary[] = []
-  let total = 0
-  let page = startPage
-
-  for (;;) {
-    const result = await getOrders({ pageSize: HISTORY_PAGE_SIZE, page })
-    if (!result.ok) return { ok: false }
-
-    total = result.data.total
-    for (const order of result.data.records) {
-      if (!isEndedOrder(order)) continue
-      // ⚠️ 待付单**不进已结束**：它还欠钱，属于「待付」组（GLOSSARY「已结束订单」）。
-      // 跳过时**不**记入 `shownIds` —— 那张单每次刷新都会重新出现，记进去没有意义。
-      if (isArrearsOrder(order)) continue
-      if (shownIds.has(order.id)) continue
-      shownIds.add(order.id)
-      items.push(order)
-    }
-    page += 1
-
-    if (items.length >= minimum) break
-    if ((page - 1) * HISTORY_PAGE_SIZE >= total) break
-  }
-
-  return { ok: true, items, total, page: page - 1 }
+  return scanOrders({
+    pageSize: HISTORY_PAGE_SIZE,
+    startPage,
+    minRows: minimum,
+    seen: shownIds,
+    // 只留终局单，且**丢掉待付单**：它还欠钱，属于「待付」组（GLOSSARY「已结束订单」）。
+    accept: (order) => isEndedOrder(order) && !isArrearsOrder(order),
+    keyOf: (order) => order.id,
+  })
 }
 
 /**
- * 待付流的一批 —— **自己的**分页循环（#83 裁定 ①）。
+ * 待付流的一批 —— **自己的**分页循环（#83 裁定 ①），走同一个推进器。
  *
  * 从 `startPage` 起逐页拉 `pageSize=10&page=N`（**不带 `status`**，即历史流那种形态），
  * 在客户端筛「已交付 ∧ 未收 > 0」的行；**一页凑不满就继续拉下一页**，
@@ -412,37 +420,20 @@ async function fetchHistoryBatch(
  *
  * ⚠️ 这就是「能翻到第 3 页之后的欠费单」的落地方式：靠过滤已加载的两组数据做不到
  * （它们各自只装了一页）；换页可以。
- * ⚠️ 终止条件仍是 `page * pageSize >= total`，**不是**「这一页筛完是空的」：
- * 服务端分页越界会钳制到末页（`utils/pagination.ts` 的既有裁决），按空判会无限重复末页。
- * ⚠️ 同一批内按 `id` 去重：末页钳制会让同一行重复出现。
+ * ⚠️ 去重集是**本批私有**的（`seen` 缺省）：待付组每次刷新都重取第 1 页，
+ * 跨批去重只会让翻到后面的欠费单被上一次的页码挡住。
  */
 async function fetchArrearsBatch(
   startPage: number,
   minimum: number,
 ): Promise<{ ok: true; items: OrderSummary[]; total: number; page: number } | { ok: false }> {
-  const items: OrderSummary[] = []
-  const seen = new Set<number>()
-  let total = 0
-  let page = startPage
-
-  for (;;) {
-    const result = await getOrders({ pageSize: ARREARS_PAGE_SIZE, page })
-    if (!result.ok) return { ok: false }
-
-    total = result.data.total
-    for (const order of result.data.records) {
-      if (!isArrearsOrder(order)) continue
-      if (seen.has(order.id)) continue
-      seen.add(order.id)
-      items.push(order)
-    }
-    page += 1
-
-    if (items.length >= minimum) break
-    if ((page - 1) * ARREARS_PAGE_SIZE >= total) break
-  }
-
-  return { ok: true, items, total, page: page - 1 }
+  return scanOrders({
+    pageSize: ARREARS_PAGE_SIZE,
+    startPage,
+    minRows: minimum,
+    accept: isArrearsOrder,
+    keyOf: (order) => order.id,
+  })
 }
 
 /**
@@ -485,8 +476,19 @@ async function refreshAll(page: OrderListPageInstance, source: LoadSource): Prom
     return
   }
 
-  // 汇总与待付查询并行（互不依赖）—— 顺序固定：先汇总，再待付查询的第 1 页。
-  const [summary, arrears] = await Promise.all([getArrears(), fetchArrearsBatch(1, ARREARS_FILL)])
+  // **先取汇总**（`13.25`）—— 它回答「有没有欠费」这个**前置问题**，而不是与
+  // 待付查询并行的另一条事实：无欠费时契约逐字回 `0 / 0`，此时那条逐页串行的
+  // 待付扫描一条请求都不该发（不欠钱的用户不该在每次 onShow / 下拉时全量扫历史：
+  // 200 单 ≈ 20 条串行请求）。
+  //
+  // ⚠️ 汇总失败 **≠** 没有欠费：失败时退回按页扫描（拿不到 N 只是少一个数字，
+  // 不能让待付组因为汇总挂了而隐身）。
+  const summary = await getArrears()
+  const hasArrears = !summary.ok || summary.data.orderCount > 0
+  const arrears = hasArrears
+    ? await fetchArrearsBatch(1, ARREARS_FILL)
+    : // `page: 0` = 一页都没翻过（不是「翻到第 0 页」）——`0 * pageSize >= 0` 自然没有下一页。
+      { ok: true as const, items: [], total: 0, page: 0 }
   runtime.inFlight = false
 
   runtime.active2 = active2
@@ -650,6 +652,10 @@ function onCardAction(page: OrderListPageInstance, event: { detail?: { id?: numb
     return
   }
   if (status.key === 'stored' || status.key === 'timeout') {
+    // ⚠️ 取件死路（未定价的超时单）：卡片已不画行动位（见 `order-card` 的 `showHint`），
+    // 宿主这里再挡一次 —— 页面不该成为那条死路的第二个入口，那一层只会拿到 `3002`。
+    // 判词仍只有 `utils/order-pricing.ts` 一处，本行不重写条件。
+    if (requiresManualHandling(order)) return
     page.setData({ pickupOrder: pickupOrderOf(order) })
   }
 }

@@ -185,8 +185,11 @@ export const ARREARS_COPY = {
    *
    * ⚠️ `{count}` 来自 `13.25` 的 `orderCount`、`{amount}` 来自 `formatMoney(totalUnpaid)`；
    * 两个数都是**服务端的事实**，不按已加载的行自己数（待付查询是分页的）。
-   * ⚠️ 首页提示条用的是同一句（`HOME_PAGE_COPY.arrearsHint` 按引用取值），
-   * 不另写一遍 —— 否则列表与首页会对同一笔债给出两种写法。
+   * ⚠️ 它**只用在一个地方**：`utils/order-amounts.ts` 的 `arrearsSummaryOf()` 把两个数
+   * 填进去，订单列表的待付组汇总条与首页提示条都吃那个成品串 —— 两屏因此不可能
+   * 对同一笔债给出两种写法。
+   * ⚠️ 不另设「首页版本 / 列表版本」两项常量：那两个名字曾经存在却没有读取方，
+   * 留着只会让下一次改动以为「改那边就够」（B8）。
    */
   summary: '待付 {count} 笔 · {amount}',
 
@@ -295,14 +298,6 @@ export const HOME_PAGE_COPY = {
    * `N > 2` 时渲染。把数字拼进字符串的动作在页面里做，wxml 不写字面量。
    */
   viewAll: '查看全部 {count} 个',
-
-  /**
-   * 待付提示条 —— 与订单列表待付组的汇总条**同一句**（按引用取值）。
-   *
-   * ⚠️ **没有欠费时整条不存在**（ADR-0004 §5）：没有债务的提醒会在第三次被无视，
-   * 然后连有债务的那一次也一起被无视。点击进订单列表的待付组。
-   */
-  arrearsHint: ARREARS_COPY.summary,
 
   /** 订单区首屏失败标题 —— 逐字「订单加载失败」。 */
   ordersLoadFailed: '订单加载失败',
@@ -1354,10 +1349,9 @@ export const SETTLE_COPY = {
    * ⚠️ 用户想做的事（不欠了）已经达成，此时给他错误提示等于说他做错了什么 ——
    * 他只是手快点了两次（ADR-0004 §8）。
    *
-   * ⚠️⚠️ 这一句同时是**协议判据**：`13.24` 重入时服务端回 `3002`
-   * 「已结清，无待付金额」，C 端按成功处理 —— 识别那一句靠的就是这里的「已结清」
-   * 三个字（`utils/order-settle.ts`）。改它等于改判据，必须同步核对后端文案；
-   * `test/pages/order-list.test.ts` 与 `order-detail.test.ts` 各有用例钉住这个值。
+   * ⚠️ 它**只是给人看的那句话**（toast）。识别服务端 `3002` 的探针是另一条常量
+   * （`SETTLE_MESSAGE_PROBE`）—— 两者此前共用一个值，于是「给 toast 润个色」
+   * 会把重复结清重新归类成失败。`test/pages/order-list.test.ts` 有两条用例分别钉住。
    */
   success: '已结清',
 
@@ -1367,6 +1361,19 @@ export const SETTLE_COPY = {
   /** 其它业务失败且服务端没给 message 时的兜底 —— 与取件层同一句（引用，不重抄）。 */
   fallback: PICKUP_SHEET_COPY.fallback,
 } as const
+
+/**
+ * `13.24` **重复提交**时服务端逐字回的那句话 —— **协议探针，不是文案**。
+ *
+ * ⚠️⚠️ 不要把它当成一个可以润色的句子：它唯一的用途是**识别**「欠费已经是 0 了」。
+ * 重入的 `3002` 与真没办成的 `3002` 只有 `message` 不同（码相同、成因不同），
+ * 所以判据只能是服务端那句话本身。改它 = 改协议识别，必须同步核对后端文案
+ * （后端口径见 `docs/API设计文档.md` §13.24 的幂等段）。
+ *
+ * ⚠️ 展示给用户的那句在 `SETTLE_COPY.success`。**两个常量各管一件事**：
+ * 一个认服务端，一个给人看 —— 别再合并回一个值。
+ */
+export const SETTLE_MESSAGE_PROBE = '已结清，无待付金额'
 
 /**
  * **订单列表页**的全部用户可见文案 —— spec #57 §6。
@@ -1402,13 +1409,6 @@ export const ORDER_LIST_COPY = {
 
   /** 待付组还有下一页时的底部入口 —— 引用待付表（同一个句式只写一次）。 */
   moreArrears: ARREARS_COPY.more,
-
-  /**
-   * 待付组顶部的汇总条 —— 「待付 N 笔 · ¥X」，与首页提示条同一句（按引用取值）。
-   *
-   * ⚠️ 它是**唯一**说出总额的地方；卡片只说单笔（「待付 ¥X」）。
-   */
-  arrearsSummary: ARREARS_COPY.summary,
 
   /** 首屏失败标题 —— 与首页订单区**同一句**（同一个失败只有一种说法），按引用取值。 */
   loadFailed: HOME_PAGE_COPY.ordersLoadFailed,

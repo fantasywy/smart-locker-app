@@ -19,7 +19,9 @@
 // 禁的是**第一种**用法被页面拿去判「门开没开 / 订单终局」——那条禁令必须继续成立：
 // 支付回执证明不了物理世界发生了什么。但**第二种**是订单行上的一个金额口径，
 // 得有人读。⇒ 守卫的允许清单里收窄到 `miniprogram/types/` **加上本文件**，
-// 页面 / 组件 / `api/` 一律不直接碰 `paid`，它们问本模块「这张单在待付组吗」。
+// 页面 / 组件 / `api/` 一律不直接碰 `paid`，它们问本模块「这张单在待付组吗」；
+// 需要在金额位上画那个数的地方（卡片）再问 `deliveredUnpaidAmountOf()` 取数 ——
+// 「判」与「取数」都在本文件，只是拆成两步（见那个函数的说明）。
 //
 // ## 判据
 //
@@ -57,13 +59,38 @@ export function isArrearsOrder(order: ArrearsFields): boolean {
 }
 
 /**
+ * **金额位上的待付数**（分）—— 已交付（`endAt` 有值）∧ 未收 > 0，否则 `null`。
+ *
+ * ## 为什么把「取数」与「判」分开
+ *
+ * `arrearsAmountOf()` 必须自己判，因此需要 `paid`；而 `paid` 的守卫只放行
+ * `miniprogram/types/` **加本文件**（见文件头）—— 卡片拿不到它，也**不许**
+ * 为了它放宽守卫。⇒ 判据仍只有一条、仍住在本文件，但拆成两步：
+ *
+ *   • 宿主先判「这一行在待付组吗」（`isArrearsOrder`，它读 `paid`）；
+ *   • 需要那个数的地方（组里的卡片）只问本函数取 —— 它只回答
+ *     「已交付 ∧ 未收 > 0 时是多少」，**不回答「欠不欠」**。
+ *
+ * ⚠️ 卡片因此不是判据的第二个家：它没有 `paid`，也不可能自己拼出 `isArrearsOrder`。
+ */
+export function deliveredUnpaidAmountOf(order: {
+  endAt: string | null
+  unpaid: number | null
+}): number | null {
+  if (order.endAt === null) return null
+  const unpaid = order.unpaid
+  return unpaid !== null && unpaid > 0 ? unpaid : null
+}
+
+/**
  * 待付金额（分）—— 不在待付组时为 `null`。
  *
  * ⚠️ 只从 `unpaid` 取，不从 `payAmount` 反推：欠费单的 `payAmount` 是空或 0，
  * 「本次应收 − 实收」的减法由服务端做（GLOSSARY「待付」）。
  */
 export function arrearsAmountOf(order: ArrearsFields): number | null {
-  return isArrearsOrder(order) ? (order.unpaid as number) : null
+  if (!isArrearsOrder(order)) return null
+  return deliveredUnpaidAmountOf(order)
 }
 
 /**

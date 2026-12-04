@@ -14,8 +14,9 @@
   ⚠️ **不放常驻扫码入口**：空态自带主行动，非空时用户回首页 tab。
   ⚠️ 卡片声明 active / arrears / history 三个变体；主行动的事件由页面接线，
      本页不画支付界面（已存入 / 已超时打开共享 `pickup-sheet`）。
-  ⚠️ **待付组的卡片不挂 `bind:action`**：物已交付，「取件」只会 3002；
-     「结清」是 #84 的 AC，本票的主行动位留空。
+  ⚠️ **待付组的卡片挂 `bind:action`，主行动词由本页给**（`primary-action="{{ settleActionLabel }}"`，
+     值来自 `SETTLE_COPY.action`）：物已交付，「取件」只会 3002；而「这一行该不该结清」是本页
+     用 `utils/order-amounts.ts` 判过的派生视图，卡片不自己推断（#84）。
   ⚠️ `id="order-list-arrears"` 是「去待付组」的滚动目标，页面里的选择器常量必须与它逐字一致。
 -->
 <navigation-bar title="{{ title }}" back="{{false}}"></navigation-bar>

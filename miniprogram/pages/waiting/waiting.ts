@@ -49,6 +49,7 @@ import {
 import { alert, confirm, showToast } from '../../utils/feedback'
 import { formatMoney } from '../../utils/money'
 import { arrearsAmountOf, settledAmountOf } from '../../utils/order-amounts'
+import { CODE_ORDER_STATE_CHANGED } from '../../utils/order-codes'
 import { isTimeoutAwaitingPickup, resolveOrderStatus } from '../../utils/order-status'
 import { scanToLocker } from '../../utils/scan-locker'
 
@@ -66,9 +67,6 @@ const ORDER_NOT_FOUND = 3001
 
 /** `13.9` 非本人订单（契约 §13.9 :1197）。 */
 const ORDER_FORBIDDEN = 8003
-
-/** `13.10` 取消被拒：订单状态已变化 / 开门指令已回执（契约 §13.10 :1204）。 */
-const ORDER_STATE_CHANGED = 3002
 
 /** 等待页的页面态 —— 前四个是进行中，其余是终局 / 不存在。 */
 type WaitingPhase =
@@ -595,7 +593,7 @@ async function cancel(page: WaitingPageInstance): Promise<void> {
   if (runtime.destroyed || runtime.terminal) return
 
   if (!result.ok) {
-    if (result.error.code === ORDER_STATE_CHANGED) {
+    if (result.error.code === CODE_ORDER_STATE_CHANGED) {
       syncChrome(page, phaseBefore)
       // 取消没发生，订单仍在等待 —— 轮询要继续（刚才为发请求暂停过）；
       // 但从停滞发起时轮询本来就是停的，不能被这次失败重新拉起来。
@@ -663,7 +661,7 @@ async function reopen(page: WaitingPageInstance): Promise<void> {
     }
     // 已超时未取件的单：取件的 `3002` 是死路（应收未定价 / 物品已离柜），再点一次
     // 必然再失败 —— 如实说「需人工处理」，并把「重新开门」收掉。
-    if (result.error.code === ORDER_STATE_CHANGED && runtime.timeoutAwaitingPickup) {
+    if (result.error.code === CODE_ORDER_STATE_CHANGED && runtime.timeoutAwaitingPickup) {
       runtime.reopenBlocked = true
       syncChrome(page, 'stalled')
       return

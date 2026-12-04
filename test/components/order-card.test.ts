@@ -384,6 +384,30 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     expect(instance.data.actionLabel).toBe(PICKUP_SHEET_COPY.pickupAction)
   })
 
+  it('⚠️ 未定价的超时单（应收定不下来）：**不给取件行动位**，只说「需人工处理」', async () => {
+    // A1：`/pickup` 对这类单恒 `3002`（应收未定价，唯一出口是管理端人工闭合）。
+    // 卡片若继续给「开门取件」，用户能反复走同一条永远不会成功的路 ——
+    // AC #82 要的是「明确告知…不提供重试」。
+    const instance = await render(
+      order({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        // 服务端仍在按 now() 现算 —— 未知 ≠ 零，一个数都不画。
+        estimatedAmount: 9900,
+        unpaid: null,
+      }),
+      'active',
+    )
+
+    expect(instance.data.showAction).toBe(false)
+    expect(instance.data.actionLabel).toBe('')
+    expect(instance.data.showAmount).toBe(false)
+    // 句子按引用取自 `PICKUP_SHEET_COPY.manualRequired`（不是新写的第二句）。
+    expect(instance.data.showHint).toBe(true)
+    expect(instance.data.hint).toBe(PICKUP_SHEET_COPY.manualRequired)
+  })
+
   it('⚠️ 已完成：格口 · 取件时间、无取件码、实付、无行动', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-23T12:00:00+08:00'))
@@ -519,6 +543,28 @@ describe('#66 order-card · 字段 / 金额 / 主行动矩阵', () => {
     expect(instance.data.amountLabel).toBe(ORDER_COPY.unpaidLabel)
     expect(instance.data.amount).toBe('¥24.00')
     expect(instance.data.showAction).toBe(false)
+  })
+
+  it('⚠️ 待付金额只有一处取数：未交付（`endAt` 空）的行连待付都不画（B4）', async () => {
+    // 卡片拿不到 `paid`（守卫只放行 `types/` + `utils/order-amounts.ts`），也不许
+    // 为了它放宽守卫 ⇒ 它只问 `deliveredUnpaidAmountOf()` 取那个数，
+    // 「已交付 ∧ 未收 > 0」这一半也因此只有一处实现。
+    // 未交付的行即使带 `unpaid`，也不该被画成待付（物还在柜里，账还没落定）。
+    const instance = await render(
+      order({
+        status: 4,
+        startAt: '2025-04-01T09:00:00+08:00',
+        endAt: null,
+        payAmount: null,
+        unpaid: 2400,
+        paid: false,
+      }),
+      'arrears',
+    )
+
+    // 超时未取件的单在金额位上走的是「本次应收」那一支（已定价）——
+    // 无论走哪一支，都不会落到「待付」这个说法上。
+    expect(instance.data.amountLabel).not.toBe(ORDER_COPY.unpaidLabel)
   })
 
   it('⚠️ 待付卡的「结清」由宿主给词：传了 primaryAction 才有那颗按钮，词逐字用宿主的', async () => {
@@ -768,6 +814,8 @@ describe('#86 order-card · 金额四口径（参考金额 / 本次应收 / 待�
   })
 
   it('⚠️ 未定价的超时单（unpaid 为 null）：未知 ≠ 零，一个数都不画，也不退回「参考」', async () => {
+    // #86 AC1 的未定价分支**不覆盖**这一种单（A5 裁决）：它的应收永远定不下来，
+    // 把还在涨的 `estimatedAmount` 标成「参考金额」等于给它一个永远不会成立的账单。
     const instance = await render(
       order({
         status: 4,
